@@ -1,16 +1,18 @@
 import { constants } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadReleaseArtifact, extractArtifact, validateStagedRelease } from './stage-release.mjs';
 import { validateSourceSelection, verifyReleaseSource } from './verify-release-source.mjs';
+import { environmentPaths, loadEnvironmentProfile, requireRootOwnedPath } from './release-environment.mjs';
+export { requireRootOwnedPath } from './release-environment.mjs';
 
 const repository='gomi95932/ITSM';
 const installedTools='/opt/itsm/tools/release';
 const installedPaths=Object.freeze({tools:installedTools,releases:'/opt/itsm/releases',
   approvals:'/opt/itsm/shared/release-approvals',token:'/etc/itsm/github-actions-read.token'});
 const trustedTools=Object.freeze(['promote-release.mjs','stage-release.mjs','release.mjs',
-  'verify-release-source.mjs','extract-release.py']);
+  'verify-release-source.mjs','extract-release.py','release-environment.mjs','release-policy.mjs']);
 const sourceKeys=Object.freeze(['sha','runId','runAttempt','artifactId','artifactDigest','artifactSize']);
 
 export function validatePromotionApproval(approval,sha,runId,now=Date.now()) {
@@ -33,21 +35,6 @@ export function bindApprovedSource(approval,source) {
     || sourceKeys.some(key => source[key] !== approval[key])) throw new Error('APPROVED_RELEASE_SOURCE_MISMATCH');
 }
 
-export async function requireRootOwnedPath(path,{directory=false,privateFile=false}={}) {
-  if (!isAbsolute(path) || resolve(path) !== path) throw new Error('TRUSTED_ROOT_PATH_REQUIRED');
-  // Validate every ancestor, not only the leaf: no user-writable parent can swap a trusted file.
-  let cursor=path,leaf=true;
-  while (true) {
-    const info=await lstat(cursor);
-    if (info.uid !== 0 || (info.mode & 0o022) || info.isSymbolicLink()
-      || (leaf && !directory ? !info.isFile() || info.nlink !== 1 : !info.isDirectory())
-      || (leaf && privateFile && (info.mode & 0o077))) throw new Error('TRUSTED_ROOT_PATH_REQUIRED');
-    if (cursor === '/') break;
-    cursor=dirname(cursor); leaf=false;
-  }
-  if (await realpath(path) !== path) throw new Error('TRUSTED_ROOT_PATH_REQUIRED');
-}
-
 async function readPrivate(path,limit) {
   await requireRootOwnedPath(path,{privateFile:true});
   const file=await open(path,constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -68,6 +55,7 @@ export async function promoteRelease({sha,runId},{paths=installedPaths,verifySou
   for (const file of trustedTools) await requireRootOwnedPath(join(paths.tools,file));
   const approvalPath=join(paths.approvals,`${sha}.json`);
   const approval=validatePromotionApproval(JSON.parse(await readPrivate(approvalPath,16384)),sha,runId,now());
+  if (paths.environment&&approval.environment!==paths.environment) throw new Error('PROMOTION_ENVIRONMENT_MISMATCH');
   const token=(await readPrivate(paths.token,8192)).trim();
   if (!token || /[\r\n]/.test(token)) throw new Error('GITHUB_READ_IDENTITY_REQUIRED');
   const destination=join(paths.releases,sha),recordPath=join(paths.releases,`${sha}.promotion.json`);
@@ -93,7 +81,7 @@ export async function promoteRelease({sha,runId},{paths=installedPaths,verifySou
     const finalApproval=validatePromotionApproval(JSON.parse(await readPrivate(approvalPath,16384)),sha,runId,now());
     if (JSON.stringify(finalApproval) !== JSON.stringify(approval)) throw new Error('PROMOTION_APPROVAL_CHANGED');
     if (sourceKeys.some(key => finalSource[key] !== source[key])) throw new Error('PROMOTION_SOURCE_CHANGED');
-    const record={repository,sha,runId:source.runId,runAttempt:source.runAttempt,artifactId:source.artifactId,
+    const record={repository,sha,...(paths.environment?{environment:paths.environment}:{}),runId:source.runId,runAttempt:source.runAttempt,artifactId:source.artifactId,
       artifactDigest:source.artifactDigest,artifactSize:source.artifactSize,bundlePath:destination,
       schemaFingerprint:manifest.schemaFingerprint,images:manifest.images,approvedBy:approval.approvedBy,
       approvalRef:approval.approvalRef,approvedAt:approval.approvedAt,promotedAt:new Date(now()).toISOString(),
@@ -112,9 +100,13 @@ export async function promoteRelease({sha,runId},{paths=installedPaths,verifySou
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [sha,runId,...extra]=process.argv.slice(2);
   Promise.resolve().then(async () => {
-    if (extra.length || dirname(fileURLToPath(import.meta.url)) !== installedTools)
+    const environment=extra.length===2&&extra[0]==='--environment'?extra[1]:null;
+    if (extra.length&&!environment) throw new Error('EXPLICIT_RELEASE_ENVIRONMENT_REQUIRED');
+    const selected=environment?environmentPaths(environment):null;
+    if (dirname(fileURLToPath(import.meta.url)) !== (selected?.tools??installedTools))
       throw new Error('INSTALLED_FIXED_PROMOTION_ENTRY_REQUIRED');
-    return promoteRelease({sha,runId});
+    if (selected) await loadEnvironmentProfile(environment);
+    return promoteRelease({sha,runId},selected?{paths:{...selected,approvals:selected.promotionApprovals}}:{});
   }).then(result => console.log(JSON.stringify(result,null,2))).catch(error => {
     console.error(error instanceof Error && /^[A-Z_]+$/.test(error.message) ? error.message : 'RELEASE_PROMOTION_FAILED');
     process.exitCode=1;

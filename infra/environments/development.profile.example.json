@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "environment": "development",
+  "project": "itsm-dev",
+  "hostAddress": "192.0.2.10",
+  "publicOrigin": "https://itsm-test.example.com",
+  "peerPublicOrigin": "https://itsm.example.com",
+  "notificationPolicy": "off"
+}

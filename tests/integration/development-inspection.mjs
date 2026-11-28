@@ -11,7 +11,8 @@ assert.equal(process.getuid(),0,'Only run in disposable Linux CI with sudo, neve
 const checkout=fileURLToPath(new URL('../../',import.meta.url));
 const sha='a'.repeat(40),requestId='d'.repeat(32),instant=Date.parse('2026-11-18T01:02:00Z');
 const digest=value => createHash('sha256').update(value).digest('hex');
-const tools=['inspect-development.mjs','release.mjs','promote-release.mjs','stage-release.mjs','verify-release-source.mjs'];
+const tools=['inspect-development.mjs','release.mjs','promote-release.mjs','stage-release.mjs','verify-release-source.mjs',
+  'release-environment.mjs','release-policy.mjs'];
 
 async function fixture(t,{enterprise=false}={}) {
   const root=await mkdtemp('/run/itsm-inspection-test-');

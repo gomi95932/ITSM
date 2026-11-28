@@ -8,21 +8,28 @@ import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { inventoryFingerprint, recoveryMethod, requiredReleaseFiles, schemaFingerprint } from '../../scripts/release.mjs';
 import { enterpriseEvidence } from '../fixtures/enterprise-uat.mjs';
+import { environmentReleaseFiles } from '../../scripts/release-environment.mjs';
+import { realAcceptanceChecks } from '../../scripts/release-policy.mjs';
 
 assert.equal(process.getuid(),0,'Only run in disposable Linux CI with sudo, never on the Mac or development server');
 const checkout=fileURLToPath(new URL('../../',import.meta.url));
 const sha='a'.repeat(40),baseline='e'.repeat(40),requestId='d'.repeat(32);
 const instant=Date.parse('2026-11-15T03:00:00Z');
 const files=['execute-approved-deployment.mjs','promote-release.mjs','stage-release.mjs',
-  'release.mjs','verify-release-source.mjs','extract-release.py'];
+  'release.mjs','verify-release-source.mjs','extract-release.py','release-environment.mjs','release-policy.mjs'];
 const digest=value => createHash('sha256').update(value).digest('hex');
 
-async function fixture(t,{enterprise=false}={}) {
+async function fixture(t,{enterprise=false,production=false}={}) {
+  enterprise=enterprise||production;
   const root=await mkdtemp('/run/itsm-deployment-test-');
   t.after(() => rm(root,{recursive:true,force:true}));
   const paths={tools:join(root,'tools'),releases:join(root,'releases'),approvals:join(root,'approvals'),
     executions:join(root,'executions'),state:join(root,'state'),env:join(root,'development.env'),token:join(root,'read.token')};
   for (const name of ['tools','releases','approvals','executions','state']) await mkdir(paths[name],{mode:0o700});
+  if (production) {
+    Object.assign(paths,{environment:'production',project:'itsm-prod',acceptance:join(root,'acceptance')});
+    await mkdir(paths.acceptance,{mode:0o700});
+  }
   for (const name of files) {
     const target=join(paths.tools,name);
     await copyFile(join(checkout,'scripts',name),target);
@@ -37,10 +44,11 @@ async function fixture(t,{enterprise=false}={}) {
     requestId,operation:'deploy-development',verifyDevelopment:true,expectedCurrentSha:baseline};
   if(enterprise)Object.assign(approval,{operation:'deploy-enterprise-uat',verifyDevelopment:false,verifyEnterpriseUat:true,
     configurationSha256:digest(await readFile(paths.env))});
+  if(production)Object.assign(approval,{operation:'deploy-production',environment:'production'});
   const approvalPath=join(paths.approvals,`${requestId}.json`);
-  await writeFile(approvalPath,JSON.stringify(approval),{mode:0o600});
   const bundle=join(paths.releases,sha),manifestFiles=[];
-  for (const path of [...requiredReleaseFiles,'scripts/verify-development.mjs','scripts/verify-enterprise-uat.mjs']) {
+  for (const path of new Set([...requiredReleaseFiles,'scripts/verify-development.mjs','scripts/verify-enterprise-uat.mjs',
+    ...(production?environmentReleaseFiles:[])])) {
     const target=join(bundle,path),content=`fixture ${path}`;
     await mkdir(dirname(target),{recursive:true,mode:0o700});
     await writeFile(target,content,{mode:0o600});
@@ -49,7 +57,25 @@ async function fixture(t,{enterprise=false}={}) {
   const images=Object.fromEntries(['api','web','worker','postgres','redis'].map(name =>
     [name,`ghcr.io/gomi95932/itsm-${name}@sha256:${'c'.repeat(64)}`]));
   const manifest={repository:approval.repository,ref:approval.ref,sha,runId:'123',runAttempt:2,
-    images,files:manifestFiles,schemaFingerprint:schemaFingerprint(manifestFiles),recoveryVerification:recoveryMethod};
+    images,files:manifestFiles,schemaFingerprint:schemaFingerprint(manifestFiles),recoveryVerification:recoveryMethod,
+    ...(production?{environmentReleaseVersion:1}:{})};
+  let acceptance,acceptancePath;
+  if (production) {
+    acceptance={version:1,kind:'development-real-acceptance',environment:'development',status:'passed',
+      repository:approval.repository,sha,runId:123,runAttempt:2,artifactId:456,artifactDigest:approval.artifactDigest,
+      images,configurationSha256:'f'.repeat(64),acceptedBy:'test-reviewer',acceptanceRef:'UAT-001',
+      testTicketRefs:['ITSM-00000123'],startedAt:'2026-11-15T00:00:00Z',completedAt:'2026-11-15T02:00:00Z',
+      credentialFingerprints:Object.fromEntries(['database','redis','dingtalkApplication','dingtalkSecret'].map(name=>[name,'f'.repeat(64)])),
+      stability:{status:'passed',durationSeconds:1800,evidenceRef:'STABILITY-001'},
+      checks:{...Object.fromEntries(realAcceptanceChecks.map(name=>[name,'passed'])),'oa-approval':'not-applicable'},
+      oaNotApplicableReason:'OA disabled'};
+    acceptancePath=join(paths.acceptance,`${sha}.json`);
+    const text=JSON.stringify(acceptance);
+    await writeFile(acceptancePath,text,{mode:0o600});
+    Object.assign(approval,{developmentAcceptanceSha256:digest(text),migrationReview:{schemaFingerprint:manifest.schemaFingerprint,
+      classification:'additive',reviewedBy:'db-reviewer',changeRef:'CHG-001',recoveryStrategy:'stop-and-approved-restore'}});
+  }
+  await writeFile(approvalPath,JSON.stringify(approval),{mode:0o600});
   await writeFile(join(bundle,'release.json'),JSON.stringify(manifest),{mode:0o600});
   const promotionPath=join(paths.releases,`${sha}.promotion.json`);
   const promotion={...approval,bundlePath:bundle,images,schemaFingerprint:manifest.schemaFingerprint,
@@ -71,22 +97,39 @@ async function fixture(t,{enterprise=false}={}) {
       assert.equal(directory,bundle);
       calls.push(args);
       if (args[0] === 'deploy') {
-        assert.deepEqual(args,['deploy',sha,enterprise?'--verify-enterprise-uat':'--verify-development']);
+        assert.deepEqual(args,['deploy',sha,enterprise?'--verify-enterprise-uat':'--verify-development',
+          ...(production?['--environment','production','--approval',requestId]:[])]);
+        let recovery;
+        if (production) {
+          const directory=join(paths.state,'backups'); await mkdir(directory,{mode:0o700});
+          const path=join(directory,'itsm-before.dump'),proof={method:recoveryMethod,status:'passed',environment:'production',
+            project:'itsm-prod',backupSha256:digest('fixture'),inventorySha256:inventoryFingerprint([]),tableCount:0,
+            verifiedAt:new Date(clock).toISOString()};
+          await writeFile(path,'fixture',{mode:0o600});
+          await writeFile(`${path}.json`,JSON.stringify({file:path,release:baseline,environment:'production',project:'itsm-prod',
+            sha256:proof.backupSha256,inventoryMethod:'public-table-chunked-sha256-v1',inventory:[],inventorySha256:proof.inventorySha256}),{mode:0o600});
+          await writeFile(`${path}.restore.json`,JSON.stringify(proof),{mode:0o600});
+          recovery={environment:'production',backup:path,preMigrationRecovery:proof,verifiedAt:new Date(clock).toISOString(),
+            productionGate:{sha256:approval.developmentAcceptanceSha256,acceptedBy:acceptance.acceptedBy,
+              completedAt:acceptance.completedAt,acceptanceRef:acceptance.acceptanceRef,migrationReview:approval.migrationReview}};
+        }
         await writeFile(statePath,JSON.stringify({sha,images,verificationLevel:enterprise?'enterprise-uat-readiness':'synthetic-business',
+          ...recovery,
           businessAcceptance:enterprise?null:{status:'passed',checks:['fixture-only']},
           ...(enterprise?{enterpriseReadiness:enterpriseEvidence(approval.configurationSha256,new Date(clock).toISOString())}:{})}),{mode:0o600});
         return `Development deployment verified: ${sha}`;
       }
       if (args[0] === 'backup') {
-        assert.deepEqual(args,['backup']);
-        const directory=join(paths.state,'backups'); await mkdir(directory,{mode:0o700});
+        assert.deepEqual(args,['backup',...(production?['--environment','production']:[])]);
+        const directory=join(paths.state,'backups'); await mkdir(directory,{mode:0o700,recursive:true});
         const backup=join(directory,'itsm-2026-11-15T03-00-00-000Z.dump'),data='fixture backup';
         await writeFile(backup,data,{mode:0o600});
         await writeFile(`${backup}.json`,JSON.stringify({file:backup,release:sha,sha256:digest(data),
           inventoryMethod:'public-table-chunked-sha256-v1',inventory:[],inventorySha256:inventoryFingerprint([])}),{mode:0o600});
         return `Backup verified: ${backup}`;
       }
-      assert.deepEqual(args,['restore-check','--backup',join(paths.state,'backups','itsm-2026-11-15T03-00-00-000Z.dump')]);
+      assert.deepEqual(args,['restore-check','--backup',join(paths.state,'backups','itsm-2026-11-15T03-00-00-000Z.dump'),
+        ...(production?['--environment','production']:[])]);
       const metadata=JSON.parse(await readFile(`${args[2]}.json`,'utf8'));
       await writeFile(`${args[2]}.restore.json`,JSON.stringify({method:recoveryMethod,status:'passed',
         backupSha256:metadata.sha256,inventorySha256:metadata.inventorySha256,tableCount:0,
@@ -94,7 +137,7 @@ async function fixture(t,{enterprise=false}={}) {
       return 'fixture isolated recovery completed';
     },
   };
-  return {root,paths,bundle,manifest,approval,approvalPath,promotion,promotionPath,statePath,receiptPath,
+  return {root,paths,bundle,manifest,approval,approvalPath,promotion,promotionPath,statePath,receiptPath,acceptance,acceptancePath,
     helpers,source,calls,dependencies,queries:() => queries,setClock:value => { clock=value; }};
 }
 
@@ -127,6 +170,58 @@ test('enterprise deployment preserves backup recovery and records readiness with
   assert.equal(receipt.userAcceptance,'pending');assert.equal(receipt.enterpriseReadiness.status,'passed');
   assert.equal(receipt.restoreCheck,recoveryMethod);
   assert.deepEqual(f.calls.map(args=>args[0]),['deploy','backup','restore-check']);
+});
+
+test('production consumes exact real development acceptance and preserves pending production user acceptance',async t=>{
+  const f=await fixture(t,{production:true});
+  const receipt=await f.helpers.executeApprovedDeployment(requestId,f.dependencies);
+  assert.equal(receipt.status,'succeeded');assert.equal(receipt.environment,'production');
+  assert.equal(receipt.operation,'deploy-production');assert.equal(receipt.userAcceptance,'pending');
+  assert.equal(receipt.productionGate.sha256,f.approval.developmentAcceptanceSha256);
+  assert.deepEqual(receipt.images,f.acceptance.images);
+  assert.deepEqual(f.calls.map(args=>args[0]),['deploy','backup','restore-check']);
+});
+
+test('production fails closed before commands for missing, altered, stale or wrong-build development evidence',async t=>{
+  for (const kind of ['missing','digest','sha','image','attempt','expired','real-message','migration-review','environment']) {
+    const f=await fixture(t,{production:true});
+    if (kind==='missing') await rm(f.acceptancePath);
+    else if (kind==='migration-review') f.approval.migrationReview.classification='destructive';
+    else if (kind==='environment') f.approval.environment='development';
+    else {
+      if (kind==='sha') f.acceptance.sha='f'.repeat(40);
+      if (kind==='image') f.acceptance.images={...f.acceptance.images,api:`ghcr.io/gomi95932/itsm-api@sha256:${'f'.repeat(64)}`};
+      if (kind==='attempt') f.acceptance.runAttempt=3;
+      if (kind==='expired') f.acceptance.completedAt='2026-11-01T01:00:00Z';
+      if (kind==='real-message') f.acceptance.checks['real-notification-delivery']='pending';
+      const text=JSON.stringify(f.acceptance)+'\n';
+      await writeFile(f.acceptancePath,text,{mode:0o600});
+      if (kind!=='digest') f.approval.developmentAcceptanceSha256=digest(text);
+    }
+    await writeFile(f.approvalPath,JSON.stringify(f.approval),{mode:0o600});
+    await assert.rejects(f.helpers.executeApprovedDeployment(requestId,f.dependencies));
+    assert.equal(f.calls.length,0,kind);
+  }
+});
+
+test('managed deployment refuses missing or stale pre-migration recovery proof after release execution',async t=>{
+  for (const kind of ['missing','stale','environment']) {
+    const f=await fixture(t,{production:true}),execute=f.dependencies.execute;
+    f.dependencies.execute=async(bundle,args)=>{
+      const result=await execute(bundle,args);
+      if(args[0]==='deploy') {
+        const state=JSON.parse(await readFile(f.statePath,'utf8'));
+        if(kind==='missing')delete state.preMigrationRecovery;
+        if(kind==='stale')state.preMigrationRecovery.verifiedAt='2026-11-15T01:00:00Z';
+        if(kind==='environment')state.environment='development';
+        await writeFile(f.statePath,JSON.stringify(state));
+      }
+      return result;
+    };
+    await assert.rejects(f.helpers.executeApprovedDeployment(requestId,f.dependencies),/RECOVERY_EVIDENCE_REQUIRED|ENVIRONMENT_RELEASE_STATE_MISMATCH/);
+    assert.equal(JSON.parse(await readFile(f.receiptPath,'utf8')).status,'failed');
+    assert.equal(f.calls.length,1);
+  }
 });
 
 test('enterprise configuration changes before, during provenance, or after deployment cannot succeed',async t=>{
@@ -362,11 +457,17 @@ test('detects final release drift and supports only explicitly approved empty ba
 });
 
 test('CLI refuses a non-installed checkout and arbitrary additional options',async () => {
-  for (const args of [[requestId],[requestId,'--env','/tmp/untrusted.env']]) {
+  for (const [args,expected] of [
+    [[requestId],'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED'],
+    [[requestId,'--environment','development'],'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED'],
+    [[requestId,'--environment','production'],'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED'],
+    [[requestId,'--env','/tmp/untrusted.env'],'EXPLICIT_RELEASE_ENVIRONMENT_REQUIRED'],
+    [[requestId,'--environment','staging'],'EXPLICIT_RELEASE_ENVIRONMENT_REQUIRED'],
+  ]) {
     await assert.rejects(promisify(execFile)(process.execPath,[join(checkout,'scripts/execute-approved-deployment.mjs'),...args],
       {env:{PATH:'/usr/bin:/bin'},timeout:10000}),error => {
       assert.equal(error.code,1);
-      assert.equal(error.stderr.trim(),'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED');
+      assert.equal(error.stderr.trim(),expected);
       return true;
     });
   }
