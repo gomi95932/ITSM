@@ -22,6 +22,16 @@ paths.push('scripts/promote-release.mjs');
 paths.push('scripts/execute-approved-deployment.mjs');
 paths.push('scripts/inspect-development.mjs');
 paths.push('scripts/attachment-archive.mjs');
+paths.push('scripts/release-environment.mjs');
+paths.push('scripts/release-policy.mjs');
+paths.push('scripts/record-development-acceptance.mjs');
+paths.push('scripts/deployment-report.mjs');
+paths.push('scripts/drain-deployment-queue.mjs');
+paths.push('docs/environment-release-runbook.md');
+for (const name of await readdir('infra/environments'))
+  if (/^[a-z.-]+\.(json|example)$/.test(name)) paths.push(`infra/environments/${name}`);
+for (const environment of ['development','production'])
+  for (const extension of ['service','timer']) paths.push(`infra/systemd/itsm-deployment-queue-${environment}.${extension}`);
 paths.push('docs/p1-attachments.md');
 paths.push('infra/systemd/itsm-deploy-approved@.service');
 const images={};
@@ -43,7 +53,7 @@ for (const path of paths) {
 await writeFile(resolve(destination,'release.json'),`${JSON.stringify({
   sha,repository:process.env.GITHUB_REPOSITORY,ref:process.env.GITHUB_REF,runId:process.env.GITHUB_RUN_ID,
   runAttempt:Number(process.env.GITHUB_RUN_ATTEMPT),
-  schemaFingerprint:schemaFingerprint(files),files,images,recoveryVerification:recoveryMethod,
+  schemaFingerprint:schemaFingerprint(files),files,images,recoveryVerification:recoveryMethod,environmentReleaseVersion:1,
 },null,2)}\n`,{flag:'wx'});
 await validateRelease(destination,sha);
 console.log(`Release bundle prepared for ${sha}; no environment files or credentials included`);

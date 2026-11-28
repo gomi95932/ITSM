@@ -8,6 +8,8 @@ import { requireRootOwnedPath, validatePromotionApproval } from './promote-relea
 import { validateStagedRelease } from './stage-release.mjs';
 import { verifyReleaseSource } from './verify-release-source.mjs';
 import { recoveryMethod, validateEnterpriseReadinessEvidence, validateRecoveryProof, validateRelease } from './release.mjs';
+import { environmentPaths, loadEnvironmentProfile, validateEnvironmentRelease } from './release-environment.mjs';
+import { validateProductionApproval, verifyProductionGate } from './release-policy.mjs';
 
 const tools='/opt/itsm/tools/release';
 const installedPaths=Object.freeze({tools,releases:'/opt/itsm/releases',
@@ -15,12 +17,14 @@ const installedPaths=Object.freeze({tools,releases:'/opt/itsm/releases',
   state:'/opt/itsm/shared/release-state',env:'/opt/itsm/shared/development.env',
   token:'/etc/itsm/github-actions-read.token'});
 const trustedTools=['execute-approved-deployment.mjs','promote-release.mjs','stage-release.mjs',
-  'release.mjs','verify-release-source.mjs','extract-release.py'];
+  'release.mjs','verify-release-source.mjs','extract-release.py','release-environment.mjs','release-policy.mjs'];
 const sourceKeys=['sha','runId','runAttempt','artifactId','artifactDigest','artifactSize'];
 const imageNames=['api','web','worker','postgres','redis'];
 
 export function validateDeploymentApproval(approval,requestId,now=Date.now()) {
-  const enterprise=approval?.operation==='deploy-enterprise-uat';
+  const production=approval?.operation==='deploy-production';
+  if (production) validateProductionApproval(approval);
+  const enterprise=production||approval?.operation==='deploy-enterprise-uat';
   if (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId) || approval?.requestId !== requestId
     || (enterprise ? approval.verifyDevelopment!==false||approval.verifyEnterpriseUat!==true||
       !/^[a-f0-9]{64}$/.test(approval.configurationSha256??'') :
@@ -116,7 +120,10 @@ export async function executeApprovedDeployment(requestId,{paths=installedPaths,
   const requestPath=join(paths.approvals,`${requestId}.json`);
   const requestText=await readPrivate(requestPath);
   const approval=validateDeploymentApproval(JSON.parse(requestText),requestId,now());
-  const enterprise=approval.operation==='deploy-enterprise-uat';
+  const production=approval.operation==='deploy-production';
+  const enterprise=production||approval.operation==='deploy-enterprise-uat';
+  if (paths.environment&&approval.environment!==paths.environment) throw new Error('DEPLOYMENT_ENVIRONMENT_MISMATCH');
+  if (production&&paths.environment!=='production') throw new Error('PRODUCTION_MANAGED_DEPLOYMENT_REQUIRED');
   const verifyConfiguration=async()=>{
     if(enterprise&&createHash('sha256').update(await readPrivate(paths.env,65536)).digest('hex')!==approval.configurationSha256)
       throw new Error('APPROVED_ENTERPRISE_CONFIGURATION_MISMATCH');
@@ -134,6 +141,11 @@ export async function executeApprovedDeployment(requestId,{paths=installedPaths,
   if (promotion.schemaFingerprint !== manifest.schemaFingerprint
     || imageNames.some(name => promotion.images?.[name] !== manifest.images[name]))
     throw new Error('APPROVED_PROMOTION_BINDING_REQUIRED');
+  if (paths.environment&&promotion.environment!==paths.environment) throw new Error('PROMOTION_ENVIRONMENT_MISMATCH');
+  if (paths.environment) validateEnvironmentRelease(manifest);
+  const verifyGate=()=>production?verifyProductionGate(approval,manifest,paths,now()):null;
+  await verifyGate();
+  const environmentArgs=paths.environment?['--environment',paths.environment]:[];
   const receiptPath=join(paths.executions,`${requestId}.json`),lock=join(paths.executions,'operation.lock');
   await mkdir(lock,{mode:0o700});
   let receipt;
@@ -146,22 +158,44 @@ export async function executeApprovedDeployment(requestId,{paths=installedPaths,
     if (await readPrivate(requestPath) !== requestText) throw new Error('DEPLOYMENT_APPROVAL_CHANGED');
     validateDeploymentApproval(approval,requestId,now());
     await verifyConfiguration();
+    const productionGate=await verifyGate();
     if (((await currentState(paths))?.sha ?? null) !== approval.expectedCurrentSha)
       throw new Error('DEPLOYMENT_BASELINE_CHANGED');
     const initialReceipt={version:1,requestId,repository:approval.repository,sha:approval.sha,runId:approval.runId,
       runAttempt:approval.runAttempt,artifactId:approval.artifactId,artifactDigest:approval.artifactDigest,
       approvedBy:approval.approvedBy,approvalRef:approval.approvalRef,expectedCurrentSha:approval.expectedCurrentSha,
+      ...(paths.environment?{environment:paths.environment}:{}),
       ...(enterprise?{operation:approval.operation,configurationSha256:approval.configurationSha256}:{}),
+      ...(production?{productionGate}:{}),
       status:'running',phase:'deploy',startedAt:new Date(now()).toISOString()};
     // A receipt consumes this approval before any application or database change. Retries need a new approval.
     await writeFile(receiptPath,`${JSON.stringify(initialReceipt,null,2)}\n`,{flag:'wx',mode:0o600});
     receipt=initialReceipt;
-    await execute(bundle,['deploy',approval.sha,enterprise?'--verify-enterprise-uat':'--verify-development']);
+    await execute(bundle,['deploy',approval.sha,enterprise?'--verify-enterprise-uat':'--verify-development',
+      ...environmentArgs,...(production?['--approval',requestId]:[])]);
     const deployed=await currentState(paths);
     if (deployed?.sha !== approval.sha || deployed.verificationLevel !== (enterprise?'enterprise-uat-readiness':'synthetic-business')
       || (!enterprise&&deployed.businessAcceptance?.status !== 'passed')
       || imageNames.some(name => deployed.images?.[name] !== manifest.images[name]))
       throw new Error('DEPLOYMENT_BUSINESS_EVIDENCE_REQUIRED');
+    if (paths.environment&&deployed.environment!==paths.environment) throw new Error('ENVIRONMENT_RELEASE_STATE_MISMATCH');
+    if (paths.environment) {
+      const backup=deployed.backup;
+      if (typeof backup!=='string'||dirname(backup)!==join(paths.state,'backups'))
+        throw new Error('PRE_MIGRATION_RECOVERY_EVIDENCE_REQUIRED');
+      const metadata=JSON.parse(await readPrivate(`${backup}.json`,1024*1024));
+      const proof=JSON.parse(await readPrivate(`${backup}.restore.json`));
+      validateRecoveryProof(metadata,proof);
+      if (metadata.environment!==paths.environment||metadata.project!==paths.project
+        ||metadata.file!==backup||!Number.isFinite(Date.parse(deployed.verifiedAt))
+        ||proof.environment!==paths.environment||proof.project!==paths.project
+        ||JSON.stringify(proof)!==JSON.stringify(deployed.preMigrationRecovery)
+        ||Date.parse(proof.verifiedAt)<Date.parse(receipt.startedAt)
+        ||Date.parse(proof.verifiedAt)>Date.parse(deployed.verifiedAt)
+        ||Date.parse(deployed.verifiedAt)>now()) throw new Error('PRE_MIGRATION_RECOVERY_EVIDENCE_REQUIRED');
+    }
+    if (production&&JSON.stringify(deployed.productionGate)!==JSON.stringify(productionGate))
+      throw new Error('PRODUCTION_APPROVAL_BINDING_MISMATCH');
     if(enterprise) {
       validateEnterpriseReadinessEvidence(deployed.enterpriseReadiness,approval.configurationSha256);
       if(deployed.businessAcceptance!=null||Date.parse(deployed.enterpriseReadiness.completedAt)<Date.parse(receipt.startedAt)||
@@ -169,7 +203,7 @@ export async function executeApprovedDeployment(requestId,{paths=installedPaths,
       await verifyConfiguration();
     }
     receipt.phase='backup'; await updateReceipt(receiptPath,receipt);
-    const backupOutput=await execute(bundle,['backup']);
+    const backupOutput=await execute(bundle,['backup',...environmentArgs]);
     const match=/^Backup verified: (.+)$/.exec(backupOutput);
     const backupDirectory=join(paths.state,'backups');
     const backup=match?.[1];
@@ -182,13 +216,14 @@ export async function executeApprovedDeployment(requestId,{paths=installedPaths,
       throw new Error('FIXED_BACKUP_EVIDENCE_REQUIRED');
     receipt.backup={path:backup,sha256:metadata.sha256};
     receipt.phase='restore-check'; await updateReceipt(receiptPath,receipt);
-    await execute(bundle,['restore-check','--backup',backup]);
+    await execute(bundle,['restore-check','--backup',backup,...environmentArgs]);
     const restoreProof=JSON.parse(await readPrivate(`${backup}.restore.json`));
     const inventorySha256=validateRecoveryProof(metadata,restoreProof);
     if (Date.parse(restoreProof.verifiedAt) < Date.parse(receipt.startedAt) || Date.parse(restoreProof.verifiedAt) > now())
       throw new Error('FRESH_RESTORE_DATA_EVIDENCE_REQUIRED');
     if ((await currentState(paths))?.sha !== approval.sha) throw new Error('DEPLOYMENT_BASELINE_CHANGED');
     await verifyConfiguration();
+    await verifyGate();
     receipt={...receipt,status:'succeeded',phase:'complete',images:manifest.images,
       businessAcceptance:deployed.businessAcceptance??null,
       ...(enterprise?{enterpriseReadiness:deployed.enterpriseReadiness,userAcceptance:'pending'}:{}),restoreCheck:recoveryMethod,
@@ -206,10 +241,14 @@ export async function executeApprovedDeployment(requestId,{paths=installedPaths,
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [requestId,...extra]=process.argv.slice(2);
-  Promise.resolve().then(() => {
-    if (extra.length || dirname(fileURLToPath(import.meta.url)) !== tools)
+  Promise.resolve().then(async () => {
+    const environment=extra.length===2&&extra[0]==='--environment'?extra[1]:null;
+    if (extra.length&&!environment) throw new Error('EXPLICIT_RELEASE_ENVIRONMENT_REQUIRED');
+    const paths=environment?environmentPaths(environment):installedPaths;
+    if (dirname(fileURLToPath(import.meta.url)) !== paths.tools)
       throw new Error('INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED');
-    return executeApprovedDeployment(requestId);
+    if (environment) await loadEnvironmentProfile(environment);
+    return executeApprovedDeployment(requestId,{paths});
   }).then(result => console.log(JSON.stringify(result,null,2))).catch(error => {
     console.error(/^[A-Z_]+$/.test(error?.message ?? '') ? error.message : 'APPROVED_DEPLOYMENT_FAILED');
     process.exitCode=1;

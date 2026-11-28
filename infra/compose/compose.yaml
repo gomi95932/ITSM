@@ -1,4 +1,4 @@
-name: itsm-dev
+name: ${ITSM_COMPOSE_PROJECT:-itsm-dev}
 
 services:
   web:
@@ -27,6 +27,7 @@ services:
       context: ../..
       dockerfile: apps/api/Dockerfile
     environment:
+      ITSM_ENVIRONMENT: ${ITSM_ENVIRONMENT:-development}
       NODE_ENV: ${ITSM_NODE_ENV:-development}
       ENABLE_DEV_AUTH: ${ENABLE_DEV_AUTH:-true}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
@@ -95,6 +96,7 @@ services:
       context: ../..
       dockerfile: apps/worker/Dockerfile
     environment:
+      ITSM_ENVIRONMENT: ${ITSM_ENVIRONMENT:-development}
       REDIS_URL: redis://:${ITSM_REDIS_PASSWORD:?Set ITSM_REDIS_PASSWORD in the private env file}@redis:6379
       NODE_ENV: ${ITSM_NODE_ENV:-development}
       DB_HOST: db
@@ -160,6 +162,7 @@ services:
       context: ../..
       dockerfile: apps/api/Dockerfile
     environment:
+      ITSM_ENVIRONMENT: ${ITSM_ENVIRONMENT:-development}
       NODE_ENV: ${ITSM_NODE_ENV:-development}
       DB_HOST: db
       DB_NAME: itsm

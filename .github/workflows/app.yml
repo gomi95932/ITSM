@@ -96,8 +96,14 @@ jobs:
         run: sudo -n env -i PATH=/usr/bin:/bin "$(command -v node)" tests/integration/approved-deployment.mjs
       - name: Verify read-only development inspection and drift detection in disposable root-owned CI fixtures
         run: sudo -n env -i PATH=/usr/bin:/bin "$(command -v node)" tests/integration/development-inspection.mjs
-      - name: Validate fixed approved deployment service template
-        run: systemd-analyze verify infra/systemd/itsm-deploy-approved@.service
+      - name: Validate approved deployment and environment queue service templates
+        run: >-
+          systemd-analyze verify
+          infra/systemd/itsm-deploy-approved@.service
+          infra/systemd/itsm-deployment-queue-development.service
+          infra/systemd/itsm-deployment-queue-development.timer
+          infra/systemd/itsm-deployment-queue-production.service
+          infra/systemd/itsm-deployment-queue-production.timer
       - name: Set disposable CI configuration path
         run: echo "ITSM_CI_ENV=$RUNNER_TEMP/itsm-ci.env" >> "$GITHUB_ENV"
       - name: Create private disposable CI configuration

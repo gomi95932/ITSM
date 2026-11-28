@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { lstat, mkdir, open, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
-import { resolve, sep } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { environmentPaths, loadEnvironmentProfile, readRootPrivate, validateEnvironmentConfig, validateEnvironmentRelease } from './release-environment.mjs';
+import { verifyProductionGate } from './release-policy.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -96,15 +98,16 @@ export const requiredReleaseFiles = Object.freeze([
   'db/migrations/001_ticket_core.sql',
 ]);
 
-export function validateConfig(config) {
-  if (config.name !== 'itsm-dev') throw new Error('UNEXPECTED_COMPOSE_PROJECT');
+export function validateConfig(config,project='itsm-dev') {
+  if (config.name !== project) throw new Error('UNEXPECTED_COMPOSE_PROJECT');
   for (const name of ['db', 'redis', 'api', 'worker', 'migrate'])
     if (config.services[name]?.ports?.length) throw new Error('INTERNAL_SERVICE_PORT_EXPOSED');
   const ports = config.services.web?.ports;
   if (ports?.length !== 1 || ports[0].host_ip !== '127.0.0.1' || !/^\d+$/.test(String(ports[0].published)))
     throw new Error('WEB_MUST_BIND_LOOPBACK');
+  if (Number(ports[0].published)<1 || Number(ports[0].published)>65535) throw new Error('WEB_MUST_BIND_LOOPBACK');
   for (const password of [config.services.db.environment.POSTGRES_PASSWORD, config.services.redis.environment.ITSM_REDIS_PASSWORD])
-    if (typeof password !== 'string' || password.length < 24 || password.startsWith('replace-')) throw new Error('PRIVATE_RANDOM_CREDENTIALS_REQUIRED');
+    if (typeof password !== 'string' || password.length < 24 || /^replace[\s_-]/i.test(password)) throw new Error('PRIVATE_RANDOM_CREDENTIALS_REQUIRED');
   if (config.services.migrate.environment.NODE_ENV === 'production' && config.services.migrate.environment.ITSM_SEED_DEV_DATA === 'true')
     throw new Error('PRODUCTION_SEED_FORBIDDEN');
   return Number(ports[0].published);
@@ -120,11 +123,11 @@ export function validateBusinessAcceptanceConfig(config) {
     throw new Error('ISOLATED_SYNTHETIC_ACCEPTANCE_CONFIG_REQUIRED');
 }
 
-export function validateRuntimeContainer(container, expectedImage, service) {
+export function validateRuntimeContainer(container, expectedImage, service,project='itsm-dev') {
   if (!/^sha256:[a-f0-9]{64}$/.test(expectedImage ?? '') || container.Image !== expectedImage)
     throw new Error('RUNNING_IMAGE_MISMATCH');
   const labels=container.Config?.Labels;
-  if (labels?.['com.docker.compose.project'] !== 'itsm-dev'
+  if (labels?.['com.docker.compose.project'] !== project
     || labels?.['com.docker.compose.service'] !== service
     || labels?.['com.docker.compose.oneoff']?.toLowerCase() !== 'false')
     throw new Error('RUNNING_CONTAINER_SCOPE_MISMATCH');
@@ -198,7 +201,7 @@ function run(command, args, options = {}) {
   });
 }
 
-export async function verifyRuntimeImages(images, containerIdFor) {
+export async function verifyRuntimeImages(images, containerIdFor,project='itsm-dev') {
   const runtime={};
   for (const [service,imageName] of Object.entries({db:'postgres',redis:'redis',api:'api',worker:'worker',web:'web'})) {
     const id=await containerIdFor(service);
@@ -206,7 +209,7 @@ export async function verifyRuntimeImages(images, containerIdFor) {
     const expectedImage=await run('docker',['image','inspect',images[imageName],'--format','{{.Id}}']);
     const inspected=JSON.parse(await run('docker',['container','inspect',id]));
     if (!Array.isArray(inspected) || inspected.length !== 1) throw new Error('SINGLE_RUNNING_CONTAINER_REQUIRED');
-    validateRuntimeContainer(inspected[0],expectedImage,service);
+    validateRuntimeContainer(inspected[0],expectedImage,service,project);
     runtime[service]={containerId:id,imageId:expectedImage,image:images[imageName]};
   }
   return runtime;
@@ -244,7 +247,7 @@ export async function main(argv) {
     if (args[i].startsWith('--')) {
       const key=args[i].slice(2);
       if (['verify-development','verify-enterprise-uat'].includes(key) && !options[key]) { options[key]=true; continue; }
-      if (!['env','state','backup'].includes(key) || !args[i+1] || args[i+1].startsWith('--') || options[key]) throw new Error('INVALID_RELEASE_ARGUMENT');
+      if (!['env','state','backup','environment','approval'].includes(key) || !args[i+1] || args[i+1].startsWith('--') || options[key]) throw new Error('INVALID_RELEASE_ARGUMENT');
       options[key]=args[++i];
     } else positionals.push(args[i]);
   }
@@ -254,35 +257,50 @@ export async function main(argv) {
     || (options['verify-development'] && !['deploy','rollback'].includes(command))
     || (options['verify-enterprise-uat'] && !['check','deploy','rollback'].includes(command))
     || (options['verify-development'] && options['verify-enterprise-uat'])) throw new Error('INVALID_RELEASE_COMMAND');
-  const envFile=resolve(options.env ?? '/opt/itsm/shared/development.env');
-  const state=resolve(options.state ?? '/opt/itsm/shared/release-state');
+  const paths=environmentPaths(options.environment??'development');
+  const managed=!!options.environment,production=paths.environment==='production';
+  if (options.approval && (!production||command!=='deploy'||!/^[a-f0-9]{32}$/.test(options.approval)))
+    throw new Error('EXACT_PRODUCTION_DEPLOYMENT_APPROVAL_REQUIRED');
+  if (production && (options['verify-development'] || command==='rollback'
+    || (command==='deploy'&&(!options.approval||!options['verify-enterprise-uat']))))
+    throw new Error('PRODUCTION_MANAGED_DEPLOYMENT_REQUIRED');
+  const envFile=resolve(options.env ?? paths.env);
+  const state=resolve(options.state ?? paths.state);
+  if (managed&&(envFile!==paths.env||state!==paths.state)) throw new Error('FIXED_ENVIRONMENT_PATHS_REQUIRED');
+  const profile=managed?await loadEnvironmentProfile(paths.environment):null;
   const envInfo=await lstat(envFile);
   if (!envInfo.isFile() || (envInfo.mode & 0o077) || ![0,process.getuid?.()].includes(envInfo.uid)) throw new Error('ENV_FILE_MUST_BE_PRIVATE_AND_OWNED');
   await mkdir(state,{ recursive:true,mode:0o700 });
   const stateInfo=await lstat(state);
   if (!stateInfo.isDirectory() || (stateInfo.mode & 0o077) || ![0,process.getuid?.()].includes(stateInfo.uid)) throw new Error('STATE_DIRECTORY_MUST_BE_PRIVATE');
   const lock=await open(resolve(state,'operation.lock'),'wx',0o600).catch(() => { throw new Error('RELEASE_OPERATION_ALREADY_LOCKED'); });
-  let phase='preflight', backupPath, businessAcceptance,enterpriseReadiness;
+  let phase='preflight', backupPath, businessAcceptance,enterpriseReadiness,preMigrationRecovery,productionGate;
   try {
   await lock.writeFile(`${process.pid}\n`);
   let pinned={};
   const baseEnv={...process.env};
+  for (const key of Object.keys(baseEnv))
+    if (/^(COMPOSE_|DOCKER_|ITSM_.*_IMAGE$|ITSM_IMAGE_|NODE_OPTIONS$|NODE_PATH$)/.test(key)) delete baseEnv[key];
+  baseEnv.DOCKER_HOST='unix:///var/run/docker.sock';
   const environmentText=await readFile(envFile,'utf8'),configurationSha256=sha256(environmentText);
   for (const line of environmentText.split('\n')) {
     const key=/^([A-Z][A-Z0-9_]*)\s*=/.exec(line)?.[1];
     if (key) delete baseEnv[key];
   }
-  const compose=(args,io={}) => run('docker',['compose','--project-name','itsm-dev','--env-file',envFile,'-f',resolve(root,'infra/compose/compose.yaml'),...args],{...io,env:{...baseEnv,...pinned}});
+  const compose=(args,io={}) => run('docker',['compose','--project-name',paths.project,'--env-file',envFile,'-f',resolve(root,'infra/compose/compose.yaml'),...args],{...io,env:{...baseEnv,...pinned}});
   const currentPath=resolve(state,'current.json'), previousPath=resolve(state,'previous.json');
     await run('docker',['info','--format','{{.ServerVersion}}']);
     const config=JSON.parse(await compose(['config','--format','json']));
-    const port=validateConfig(config);
+    const port=validateConfig(config,paths.project);
+    if (profile) validateEnvironmentConfig(config,profile);
     if (options['verify-development']) validateBusinessAcceptanceConfig(config);
     if (options['verify-enterprise-uat']) {
       const {validateEnterpriseUatConfig}=await import('./verify-enterprise-uat.mjs');
       validateEnterpriseUatConfig(config);
     }
     const existing=await optionalJson(currentPath);
+    if (managed && existing?.environment && existing.environment!==paths.environment)
+      throw new Error('ENVIRONMENT_RELEASE_STATE_MISMATCH');
     if (['backup','restore-check'].includes(command) && existing) {
       const currentManifest=await validateRelease(existing.bundlePath,existing.sha);
       pinned=recoveryImageOverrides(existing,currentManifest);
@@ -336,6 +354,7 @@ SELECT '{"inventoryCompleted":true}';`;
         attachments={file:`${path}.attachments.jsonl`,sha256:await fileHash(`${path}.attachments.jsonl`)};
       }else if(inventory.some(row=>row.table==='attachments'&&row.rows!=='0'))throw new Error('ATTACHMENT_BACKUP_TOOL_REQUIRED');
       await atomicJson(`${path}.json`,{file:path,sha256:await fileHash(path),createdAt:new Date().toISOString(),release:existing?.sha ?? null,
+        ...(managed?{environment:paths.environment,project:paths.project}:{}),
         inventoryMethod,inventory,inventorySha256:inventoryFingerprint(inventory),...(attachments?{attachments}:{})});
       return path;
     };
@@ -346,7 +365,7 @@ SELECT '{"inventoryCompleted":true}';`;
       const web=await fetch(base,{signal:AbortSignal.timeout(10000)});
       if (!web.ok || !(await web.text()).includes('id="app"')) throw new Error('WEB_SMOKE_FAILED');
     };
-    const verifyRuntime=images => verifyRuntimeImages(images,service => compose(['ps','--status','running','-q',service]));
+    const verifyRuntime=images => verifyRuntimeImages(images,service => compose(['ps','--status','running','-q',service]),paths.project);
     const acceptBusiness=async () => {
       if(options['verify-enterprise-uat']) {
         if(sha256(await readFile(envFile,'utf8'))!==configurationSha256)throw new Error('ENTERPRISE_CONFIGURATION_CHANGED');
@@ -360,14 +379,14 @@ SELECT '{"inventoryCompleted":true}';`;
       const { verifyDevelopment }=await import('./verify-development.mjs');
       businessAcceptance=await verifyDevelopment({baseUrl:`http://127.0.0.1:${port}`,allowSyntheticWrites:true});
     };
-    if (command === 'check') { console.log('Docker, private configuration and loopback isolation checks passed'); return; }
-    if (command === 'backup') { backupPath=await backup(); console.log(`Backup verified: ${backupPath}`); return; }
-    if (command === 'restore-check') {
-      if (!options.backup) throw new Error('BACKUP_PATH_REQUIRED');
-      const path=resolve(options.backup);
+    const restoreCheck=async backupFile => {
+      const path=resolve(backupFile);
+      if (dirname(path)!==resolve(state,'backups')) throw new Error('ENVIRONMENT_BACKUP_PATH_REQUIRED');
       // A failed recheck must not leave the previous successful result available to consumers.
       await unlink(`${path}.restore.json`).catch(error => { if (error.code !== 'ENOENT') throw error; });
       const metadata=JSON.parse(await readFile(`${path}.json`,'utf8'));
+      if (managed&&(metadata.environment!==paths.environment||metadata.project!==paths.project))
+        throw new Error('ENVIRONMENT_BACKUP_EVIDENCE_REQUIRED');
       if (!(await lstat(path)).isFile() || metadata.file !== path || await fileHash(path) !== metadata.sha256) throw new Error('BACKUP_CHECKSUM_MISMATCH');
       const expectedInventory=inventoryFingerprint(metadata.inventory);
       if (metadata.inventoryMethod !== inventoryMethod || metadata.inventorySha256 !== expectedInventory)
@@ -399,12 +418,19 @@ SELECT '{"inventoryCompleted":true}';`;
         }
       } finally { await sql(`DROP DATABASE ${database}`); }
       const proof={method:recoveryMethod,status:'passed',backupSha256:metadata.sha256,
+        ...(managed?{environment:paths.environment,project:paths.project}:{}),
         inventorySha256:expectedInventory,tableCount:metadata.inventory.length,verifiedAt:new Date().toISOString(),
         ...(attachmentProof?{attachments:attachmentProof}:{})};
       validateRecoveryProof(metadata,proof);
       await atomicJson(`${path}.restore.json`,proof);
-      console.log('Backup restored and public table data verified in an isolated temporary database');
-      return;
+      return proof;
+    };
+    if (command === 'check') { console.log('Docker, private configuration and loopback isolation checks passed'); return; }
+    if (command === 'backup') { backupPath=await backup(); console.log(`Backup verified: ${backupPath}`); return; }
+    if (command === 'restore-check') {
+      if (!options.backup) throw new Error('BACKUP_PATH_REQUIRED');
+      await restoreCheck(options.backup);
+      console.log('Backup restored and public table data verified in an isolated temporary database'); return;
     }
     if (command === 'rollback') {
       const previous=await optionalJson(previousPath);
@@ -438,6 +464,15 @@ SELECT '{"inventoryCompleted":true}';`;
       console.log(`Application rollback verified: ${previous.sha}`); return;
     }
     const manifest=await validateRelease(root,positionals[0]);
+    if (managed) validateEnvironmentRelease(manifest);
+    if (production) {
+      const {validateDeploymentApproval}=await import('./execute-approved-deployment.mjs');
+      const approval=validateDeploymentApproval(JSON.parse(await readRootPrivate(resolve(paths.approvals,`${options.approval}.json`))),options.approval);
+      if (approval.sha!==manifest.sha||approval.configurationSha256!==configurationSha256
+        ||approval.runId!==Number(manifest.runId)||approval.runAttempt!==manifest.runAttempt
+        ||approval.expectedCurrentSha!==(existing?.sha??null)) throw new Error('PRODUCTION_APPROVAL_BINDING_MISMATCH');
+      productionGate=await verifyProductionGate(approval,manifest,paths,Date.now(),config);
+    }
     pinned=overrides(manifest.images);
     const running=await compose(['ps','--status','running','-q','db']);
     if (existing && !running) throw new Error('PREVIOUS_DATABASE_NOT_RUNNING');
@@ -454,6 +489,7 @@ SELECT '{"inventoryCompleted":true}';`;
     if (running) { phase='backup'; backupPath=await backup(); }
     phase='data-services'; await compose(['up','-d','--no-build','--no-deps','--wait','--wait-timeout','180','db','redis']);
     if (!running) { phase='backup'; backupPath=await backup(); }
+    phase='pre-migration-restore-check'; preMigrationRecovery=await restoreCheck(backupPath);
     phase='migrate'; await compose(['run','--rm','--no-deps','migrate']);
     phase='start'; await compose(['up','-d','--no-build','--no-deps','--wait','--wait-timeout','180','api','worker','web']);
     phase='runtime-images'; await verifyRuntime(manifest.images);
@@ -465,13 +501,15 @@ SELECT '{"inventoryCompleted":true}';`;
     for (const [name,image] of Object.entries(images)) digests[name]=JSON.parse(await run('docker',['image','inspect',image,'--format','{{json .RepoDigests}}']));
     if(options['verify-enterprise-uat']&&sha256(await readFile(envFile,'utf8'))!==configurationSha256)throw new Error('ENTERPRISE_CONFIGURATION_CHANGED');
     const record={sha:manifest.sha,bundlePath:root,schemaFingerprint:manifest.schemaFingerprint,images,digests,backup:backupPath,
+      ...(managed?{environment:paths.environment,project:paths.project,configurationSha256}:{}),preMigrationRecovery,
+      ...(production?{productionGate,productionSmoke:'passed',userAcceptance:'pending'}:{}),
       runtime,businessAcceptance:businessAcceptance ?? null,enterpriseReadiness:enterpriseReadiness??null,
       verificationLevel:enterpriseReadiness?'enterprise-uat-readiness':businessAcceptance ? 'synthetic-business' : 'readiness-only',
       verifiedAt:new Date().toISOString()};
     await atomicJson(resolve(state,`release-${Date.now()}-${manifest.sha}.json`),record);
     if (existing) await atomicJson(previousPath,existing);
     await atomicJson(currentPath,record);
-    console.log(`Development deployment verified: ${manifest.sha}`);
+    console.log(`${production?'Production':'Development'} deployment verified: ${manifest.sha}`);
   } catch (error) {
     await atomicJson(resolve(state,`failure-${Date.now()}.json`),{phase,backup:backupPath ?? null,
       businessAcceptance:businessAcceptance ?? error.report ?? null,enterpriseReadiness:enterpriseReadiness??null,

@@ -1,0 +1,25 @@
+{
+  "status": "pending",
+  "acceptedBy": "replace-with-acceptance-owner",
+  "acceptanceRef": "UAT-replace-with-evidence-reference",
+  "testTicketRefs": [],
+  "startedAt": null,
+  "completedAt": null,
+  "stability": {
+    "status": "pending",
+    "durationSeconds": 0,
+    "evidenceRef": "replace-with-stability-report-reference"
+  },
+  "checks": {
+    "real-sign-in": "pending",
+    "real-notification-delivery": "pending",
+    "ticket-submit": "pending",
+    "ticket-routing": "pending",
+    "engineer-processing": "pending",
+    "requester-confirmation": "pending",
+    "ticket-closed": "pending",
+    "primary-backup-escalation": "pending",
+    "oa-approval": "pending"
+  },
+  "oaNotApplicableReason": ""
+}

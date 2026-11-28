@@ -1,0 +1,10 @@
+[Unit]
+Description=Check approved ITSM production queue every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+Unit=itsm-deployment-queue-production.service
+
+[Install]
+WantedBy=timers.target

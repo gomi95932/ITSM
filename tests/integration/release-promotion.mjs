@@ -9,7 +9,8 @@ import { requiredReleaseFiles, schemaFingerprint } from '../../scripts/release.m
 assert.equal(process.getuid(),0,'Run only in the disposable Linux CI runner with sudo, never on the Mac or development server');
 const checkout=fileURLToPath(new URL('../../',import.meta.url));
 const sha='a'.repeat(40),instant=Date.parse('2026-11-15T03:00:00Z');
-const files=['promote-release.mjs','stage-release.mjs','release.mjs','verify-release-source.mjs','extract-release.py'];
+const files=['promote-release.mjs','stage-release.mjs','release.mjs','verify-release-source.mjs','extract-release.py',
+  'release-environment.mjs','release-policy.mjs'];
 
 async function fixture(t) {
   const root=await mkdtemp('/run/itsm-promotion-test-');

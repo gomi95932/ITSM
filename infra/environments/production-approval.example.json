@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "repository": "gomi95932/ITSM",
+  "ref": "refs/heads/main",
+  "environment": "production",
+  "operation": "deploy-production",
+  "sha": "REPLACE_WITH_EXACT_ACCEPTED_SHA",
+  "runId": 0,
+  "runAttempt": 0,
+  "artifactId": 0,
+  "artifactDigest": "REPLACE_WITH_VERIFIED_ARTIFACT_DIGEST",
+  "artifactSize": 0,
+  "requestId": "REPLACE_WITH_NEW_32_HEX_REQUEST_ID",
+  "approvedBy": "replace-with-approver",
+  "approvalRef": "CHG-replace-with-approved-change",
+  "approvedAt": null,
+  "expiresAt": null,
+  "expectedCurrentSha": null,
+  "configurationSha256": "REPLACE_WITH_PRODUCTION_ENV_FILE_HASH",
+  "developmentAcceptanceSha256": "REPLACE_WITH_IMPORTED_ACCEPTANCE_FILE_HASH",
+  "verifyDevelopment": false,
+  "verifyEnterpriseUat": true,
+  "migrationReview": {
+    "schemaFingerprint": "REPLACE_WITH_EXACT_MANIFEST_SCHEMA_FINGERPRINT",
+    "reviewedBy": "replace-with-database-reviewer",
+    "changeRef": "CHG-replace-with-approved-change",
+    "classification": "pending",
+    "recoveryStrategy": "stop-and-approved-restore"
+  }
+}
