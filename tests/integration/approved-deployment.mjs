@@ -457,11 +457,17 @@ test('detects final release drift and supports only explicitly approved empty ba
 });
 
 test('CLI refuses a non-installed checkout and arbitrary additional options',async () => {
-  for (const args of [[requestId],[requestId,'--env','/tmp/untrusted.env']]) {
+  for (const [args,expected] of [
+    [[requestId],'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED'],
+    [[requestId,'--environment','development'],'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED'],
+    [[requestId,'--environment','production'],'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED'],
+    [[requestId,'--env','/tmp/untrusted.env'],'EXPLICIT_RELEASE_ENVIRONMENT_REQUIRED'],
+    [[requestId,'--environment','staging'],'EXPLICIT_RELEASE_ENVIRONMENT_REQUIRED'],
+  ]) {
     await assert.rejects(promisify(execFile)(process.execPath,[join(checkout,'scripts/execute-approved-deployment.mjs'),...args],
       {env:{PATH:'/usr/bin:/bin'},timeout:10000}),error => {
       assert.equal(error.code,1);
-      assert.equal(error.stderr.trim(),'INSTALLED_FIXED_DEPLOYMENT_ENTRY_REQUIRED');
+      assert.equal(error.stderr.trim(),expected);
       return true;
     });
   }
