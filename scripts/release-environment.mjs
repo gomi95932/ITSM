@@ -5,7 +5,7 @@ import { networkInterfaces } from 'node:os';
 
 export const environmentReleaseFiles=Object.freeze(['scripts/release-environment.mjs','scripts/release-policy.mjs',
   'scripts/execute-approved-deployment.mjs','scripts/record-development-acceptance.mjs',
-  'scripts/deployment-report.mjs','scripts/drain-deployment-queue.mjs']);
+  'scripts/deployment-report.mjs','scripts/drain-deployment-queue.mjs','scripts/approval-ingestion.mjs']);
 
 export function validateEnvironmentRelease(manifest) {
   if (manifest.environmentReleaseVersion!==1||environmentReleaseFiles.some(path=>!manifest.files?.some(file=>file.path===path)))

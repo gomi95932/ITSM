@@ -1,0 +1,20 @@
+[Unit]
+Description=Pull verified ITSM production approvals from GitHub
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/opt/itsm-prod/tools/release
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 /usr/bin/node /opt/itsm-prod/tools/release/approval-ingestion.mjs production
+TimeoutStartSec=5min
+TimeoutStopSec=30s
+KillMode=control-group
+Restart=no
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
