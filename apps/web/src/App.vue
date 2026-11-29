@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed,onBeforeUnmount,onMounted,provide,ref,watch } from 'vue';
 import * as dd from 'dingtalk-jsapi';
-import { Activity,BarChart3,Bell,BookOpen,ChevronLeft,ChevronRight,ClipboardList,Headphones,LayoutGrid,LoaderCircle,LogOut,Network,Plus,QrCode,RefreshCw,ScrollText,ShieldCheck,TriangleAlert,UserRound,Users } from 'lucide-vue-next';
+import { Activity,BarChart3,Bell,BookOpen,CalendarClock,ChevronLeft,ChevronRight,ClipboardList,Headphones,HelpCircle,LayoutGrid,LoaderCircle,LogOut,Network,Plus,QrCode,RefreshCw,ScrollText,ShieldCheck,TriangleAlert,UserRound,Users } from 'lucide-vue-next';
 import type { CatalogItem,SessionUser,TicketListResponse,TicketView,WorkQueue,WorkQueueCounts } from '@itsm/contracts';
 import EmployeeForm from './components/EmployeeForm.vue';
 import CatalogBrowser from './components/CatalogBrowser.vue';
@@ -21,12 +21,15 @@ import WorkQueueTabs from './components/WorkQueueTabs.vue';
 import FulfillmentPanel from './components/FulfillmentPanel.vue';
 import DirectoryPanel from './components/DirectoryPanel.vue';
 import OperationLogsPanel from './components/OperationLogsPanel.vue';
+import HelpPanel from './components/HelpPanel.vue';
+import ServiceOverviewPanel from './components/ServiceOverviewPanel.vue';
+import EngineerSchedulePanel from './components/EngineerSchedulePanel.vue';
 import {canReadOperationLogs,operationLogNavigation} from './operation-logs';
 import type {OperationLogFilter} from '@itsm/contracts';
 import { api,ApiError,devUser,errorText,setUser,useDevelopment } from './api';
 import { formatDate,statuses } from './labels';
 
-type View='mine'|'catalog'|'queue'|'notifications'|'delegations'|'knowledge'|'reports'|'roles'|'routing'|'routing-config'|'priority-config'|'service-structure'|'support-structure'|'fulfillments'|'directory'|'operations'|'appointments'|'operation-logs';
+type View='mine'|'catalog'|'overview'|'queue'|'notifications'|'delegations'|'knowledge'|'reports'|'help'|'schedule'|'roles'|'routing'|'routing-config'|'priority-config'|'service-structure'|'support-structure'|'fulfillments'|'directory'|'operations'|'appointments'|'operation-logs';
 type Delivery={id:string;state:string;attempts:number;lastError:string|null;updatedAt:string;number:string;canRetry:boolean};
 const user=ref<SessionUser>(),booting=ref(true),error=ref(''),loading=ref(false),development=ref(false),identity=ref(devUser());
 const operationLogFilter=ref<OperationLogFilter>({});
@@ -44,7 +47,7 @@ const canManageSystem=computed(()=>!!user.value?.canManageRouting);
 const openCount=computed(()=>Object.entries(counts.value).filter(([status])=>!['CLOSED','CANCELLED','REJECTED'].includes(status)).reduce((sum,[,count])=>sum+count,0));
 const noticeLabels:Record<string,string>={PENDING:'待发送',DISPATCHING:'正在提交',SENDING:'平台受理，待确认',DELIVERED:'平台确认发送成功',SIMULATED:'开发模拟',DEAD:'失败待处理',SKIPPED:'已跳过',REVIEW_REQUIRED:'发送结果待核查'};
 const needsNoticeAttention=(item:Delivery)=>['DEAD','REVIEW_REQUIRED'].includes(item.state);
-const title=computed(()=>({mine:'我提交的工单',catalog:'服务目录',queue:'IT 工作台',notifications:'消息通知',delegations:'代报授权',knowledge:'知识库',reports:'服务报表',roles:'角色授权',routing:'路由告警','routing-config':'派单配置','priority-config':'分级与时限','service-structure':'服务组织','support-structure':'支持组',fulfillments:'交付与回收',directory:'人员同步',operations:'厂区与服务时限',appointments:'岗位任职','operation-logs':'操作日志'})[view.value]);
+const title=computed(()=>({mine:'我提交的工单',catalog:'服务目录',overview:'服务概览',queue:'IT 工作台',notifications:'消息通知',delegations:'代报授权',knowledge:'知识库',reports:'服务报表',help:'系统使用说明',schedule:'工程师排班',roles:'角色授权',routing:'路由告警','routing-config':'派单配置','priority-config':'分级与时限','service-structure':'服务组织','support-structure':'支持组',fulfillments:'交付与回收',directory:'人员同步',operations:'厂区与服务时限',appointments:'岗位任职','operation-logs':'操作日志'})[view.value]);
 let refreshTimer:ReturnType<typeof setInterval>|undefined;
 let generation=0;
 let bootGeneration=0;
@@ -127,8 +130,10 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
         <section class="nav-group" aria-label="员工服务"><h2 class="nav-caption">员工服务</h2>
           <button :class="{active:view==='mine'}" @click="navigate('mine')"><ClipboardList :size="19"/>我提交的工单</button>
           <button :class="{active:view==='catalog'}" @click="navigate('catalog')"><LayoutGrid :size="19"/>服务目录</button>
+          <button :class="{active:view==='overview'}" @click="navigate('overview')"><Network :size="19"/>服务概览</button>
           <button :class="{active:view==='knowledge'}" @click="navigate('knowledge')"><BookOpen :size="19"/>知识库</button>
           <button :class="{active:view==='delegations'}" @click="navigate('delegations')"><UserRound :size="19"/>代报授权</button>
+          <button :class="{active:view==='help'}" @click="navigate('help')"><HelpCircle :size="19"/>系统使用说明</button>
         </section>
         <section v-if="canWorkTickets" class="nav-group" aria-label="工单处理"><h2 class="nav-caption">工单处理</h2>
           <button :class="{active:view==='queue'}" @click="navigate('queue')"><Activity :size="19"/>IT 工作台</button>
@@ -149,6 +154,7 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
           <button v-if="user.canManageRouting" :class="{active:view==='operation-logs'}" @click="operationLogFilter={};navigate('operation-logs')"><ScrollText :size="19"/>操作日志</button>
           <button v-if="user.canManageRouting" :class="{active:view==='priority-config'}" @click="navigate('priority-config')"><ShieldCheck :size="19"/>分级与时限</button>
           <button v-if="user.canManageRouting" :class="{active:view==='service-structure'}" @click="navigate('service-structure')"><LayoutGrid :size="19"/>服务组织</button>
+          <button v-if="user.canManageRouting" :class="{active:view==='schedule'}" @click="navigate('schedule')"><CalendarClock :size="19"/>工程师排班</button>
           <button v-if="user.canManageRouting" :class="{active:view==='routing-config'}" @click="navigate('routing-config')"><Network :size="19"/>派单配置</button>
         </section>
       </nav><div class="sidebar-bottom"><span class="avatar"><UserRound :size="18"/></span><div><strong>{{user.name}}</strong><small>{{user.canManageRouting?'平台管理员':user.groups.length?'IT 支持人员':'员工'}}</small></div><button v-if="!development" class="icon-button" title="退出登录" aria-label="退出登录" @click="logout"><LogOut :size="17"/></button></div></aside>
@@ -159,9 +165,11 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
         <template v-else>
           <div class="page-title"><div><p class="eyebrow">{{['queue','reports','routing','routing-config','priority-config','service-structure','support-structure','fulfillments','directory','operation-logs','operations','appointments'].includes(view)?'SUPPORT OPERATIONS':'IT SERVICE DESK'}}</p><h1>{{title}}</h1></div><button v-if="view==='mine'||view==='catalog'" class="primary" @click="create()"><Plus :size="18"/>提交报障</button><button v-else-if="view==='queue'||view==='notifications'" class="icon-button" title="刷新" aria-label="刷新列表" :disabled="loading" @click="load()"><RefreshCw :size="19" :class="{spin:loading}"/></button></div>
           <CatalogBrowser v-if="view==='catalog'" :catalog="catalog" @select="create"/>
+          <ServiceOverviewPanel v-else-if="view==='overview'"/>
           <DelegationsPanel v-else-if="view==='delegations'" :user="user"/>
           <FulfillmentPanel v-else-if="view==='fulfillments'" :key="user.id" @open="openTicket"/>
           <KnowledgePanel v-else-if="view==='knowledge'" :key="user.id" :user="user"/>
+          <HelpPanel v-else-if="view==='help'" :user="user"/>
           <ReportsPanel v-else-if="view==='reports'" :key="user.id" :user="user" @open="openTicket"/>
           <RolesPanel v-else-if="view==='roles'" :key="user.id" :user="user"/>
           <OperationLogsPanel v-else-if="view==='operation-logs'&&user.canManageRouting" :key="user.id" :initial="operationLogFilter"/>
@@ -173,6 +181,7 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
           <SupportStructurePanel v-else-if="view==='support-structure'&&user.canManageRoles" :key="user.id" :user="user"/>
           <OperationsPanel v-else-if="view==='operations'&&user.canManageRouting" :key="user.id" :user="user"/>
           <AppointmentsPanel v-else-if="view==='appointments'&&user.canManageRoles" :key="user.id"/>
+          <EngineerSchedulePanel v-else-if="view==='schedule'&&user.canManageRouting" :key="user.id"/>
           <template v-else-if="view==='notifications'">
             <div class="section-heading"><p class="muted">{{notificationMode==='fake'?'开发模拟':notificationMode==='dingtalk'?'钉钉通知':'发送未启用'}}</p><span class="count-badge danger">{{notices.filter(needsNoticeAttention).length}} 条待处理</span></div>
             <div class="table-wrap"><table><thead><tr><th>工单</th><th>发送状态</th><th>尝试次数</th><th>异常代码</th><th>更新时间</th><th>操作</th></tr></thead><tbody>
