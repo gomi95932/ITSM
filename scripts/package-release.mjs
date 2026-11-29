@@ -27,11 +27,13 @@ paths.push('scripts/release-policy.mjs');
 paths.push('scripts/record-development-acceptance.mjs');
 paths.push('scripts/deployment-report.mjs');
 paths.push('scripts/drain-deployment-queue.mjs');
+paths.push('scripts/approval-ingestion.mjs');
 paths.push('docs/environment-release-runbook.md');
 for (const name of await readdir('infra/environments'))
   if (/^[a-z.-]+\.(json|example)$/.test(name)) paths.push(`infra/environments/${name}`);
 for (const environment of ['development','production'])
   for (const extension of ['service','timer']) paths.push(`infra/systemd/itsm-deployment-queue-${environment}.${extension}`);
+for (const extension of ['service','timer']) paths.push(`infra/systemd/itsm-approval-ingestion-production.${extension}`);
 paths.push('docs/p1-attachments.md');
 paths.push('infra/systemd/itsm-deploy-approved@.service');
 const images={};
