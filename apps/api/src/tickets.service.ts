@@ -346,12 +346,16 @@ export class TicketsService {
 
   private async previouslyReleased(client:PoolClient,ticket:TicketRow,employee:string):Promise<boolean> {
     if(ticket.assignee_id===employee||ticket.pending_assignee_id===employee)return false;
-    const result=await client.query(`SELECT 1 FROM ticket_events WHERE ticket_id=$1 AND (
+    const result=await client.query<{released:boolean}>(`SELECT action NOT IN ('ACCEPT','ACCEPT_OFFER','ACCEPT_HANDOVER','FORCE_TAKEOVER') AS released
+      FROM ticket_events WHERE ticket_id=$1 AND (
       (actor_id=$2 AND action IN ('DECLINE_OFFER','DECLINE_HANDOVER','RETURN_TO_POOL'))
       OR ((action IN ('REASSIGN','INITIATE_HANDOVER','DECLINE_HANDOVER','ASSIGNMENT_EXPIRED')
         OR (action='OWNERSHIP_RECOVERED' AND detail->>'reason'='HANDOVER_TARGET_UNAVAILABLE'))
-        AND detail->>'oldAssigneeId'=$2)) LIMIT 1`,[ticket.id,employee]);
-    return !!result.rowCount;
+        AND detail->>'oldAssigneeId'=$2)
+      OR (actor_id=$2 AND action IN ('ACCEPT','ACCEPT_OFFER','ACCEPT_HANDOVER'))
+      OR (action='FORCE_TAKEOVER' AND detail->>'targetAssigneeId'=$2))
+      ORDER BY created_at DESC,id DESC LIMIT 1`,[ticket.id,employee]);
+    return result.rows[0]?.released??false;
   }
 
   private async requestDeliveryHoldsAssignment(client:PoolClient,ticket:TicketRow):Promise<boolean> {
