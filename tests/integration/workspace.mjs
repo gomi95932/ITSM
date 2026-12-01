@@ -46,7 +46,14 @@ await action('agent-1','REASSIGN',{targetGroupId:'applications',targetAssigneeId
 assert.equal((await request(`/tickets/${id}`,'agent-1')).status,200);
 assert.equal((await request(`/tickets/${id}`,'agent-2')).status,200);
 await action('agent-2','ACCEPT_HANDOVER',{comment:'应用支持已接收'});
-assert.equal((await request(`/tickets/${id}`,'agent-1')).status,404);
+const former=await request(`/tickets/${id}`,'agent-1');
+assert.equal(former.status,200,'former owner retains scoped read-only history');
+assert.equal(former.data.canProcess,false);
+assert.ok(former.data.events.some(event=>event.action==='ACCEPT_HANDOVER'));
+assert.ok(![200,201].includes((await request(`/tickets/${id}/actions`,'agent-1','POST',{
+  action:'RESOLVE',expectedVersion:version,comment:'旧处理人不能结案',resolutionCategory:'FIX',evidence:'CI only',
+})).status));
+assert.equal((await request(`/tickets/${id}`,'employee-2')).status,404);
 assert.equal((await request(`/tickets/${id}`,'agent-2')).status,200);
 await action('agent-2','RESOLVE',{comment:'问题解决',resolutionCategory:'FIX',evidence:'重新登录成功'});
 await action('employee-1','CONFIRM');
