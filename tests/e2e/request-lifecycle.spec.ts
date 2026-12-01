@@ -18,7 +18,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     await page.goto(`/#/tickets/${f.ticketId}`);
     await expect(page.getByRole('heading',{name:f.subject,exact:true})).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
-    await expect(page.getByRole('button',{name:'提交交付完成',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'完成结案',exact:true})).toHaveCount(0);
     await expect(page.getByText('交付完成条件未齐备，待核验审批、实际交付及独立复核记录。',{exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'分类纠偏',exact:true})).toHaveCount(0);
     await page.screenshot({path:`test-results/request-lifecycle-unreviewed-${viewport.name}.png`,fullPage:true});
@@ -31,7 +31,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     expect(reviewed.status()).toBe(200);
     await page.reload();
     await expect(page.getByText('交付与独立复核记录齐备',{exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'提交交付完成',exact:true}).click();
+    await page.getByRole('button',{name:'完成结案',exact:true}).click();
     const form=page.locator('.action-form');
     await form.getByRole('textbox',{name:'交付说明',exact:true}).fill('Requested account is ready and independently checked');
     await form.getByRole('combobox',{name:'交付分类',exact:true}).selectOption({label:'权限开通'});
@@ -39,7 +39,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     await form.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.screenshot({path:`test-results/request-lifecycle-delivery-${viewport.name}.png`,fullPage:true});
-    await form.getByRole('button',{name:'提交交付完成',exact:true}).click();
+    await form.getByRole('button',{name:'完成结案',exact:true}).click();
     await expect(page.getByText('待确认',{exact:true}).first()).toBeVisible();
 
     await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');

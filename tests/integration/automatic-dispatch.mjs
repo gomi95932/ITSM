@@ -95,7 +95,10 @@ try{
     assert.equal(events.length,1);
     const client=await pool.connect();try{const recipients=await notificationRecipients(client,events[0].id);
       assert.ok(recipients.includes('agent-1'));assert.ok(recipients.includes('demo-admin-1'));assert.ok(!recipients.includes('employee-1'));}finally{client.release();}
-    await action(t.id,'agent-1','ACCEPT',{comment:'Dispatcher takes responsibility'});
+    await assert.rejects(action(t.id,'agent-1','ACCEPT',{comment:'The original candidate cannot reclaim without assignment'}),
+      error=>error.getResponse().code==='TICKET_REASSIGNMENT_REQUIRED');
+    await action(t.id,'demo-admin-1','REASSIGN',{targetGroupId:'service-desk',targetAssigneeId:'agent-1',reason:'Administrator explicitly reassigns'});
+    await action(t.id,'agent-1','ACCEPT_HANDOVER',{comment:'Explicit reassignment accepted'});
     assert.ok((await pool.query('SELECT resolved_at FROM ticket_routing_alerts WHERE ticket_id=$1',[t.id])).rows[0].resolved_at);
     await close(t.id,'agent-1');
   });

@@ -26,7 +26,7 @@ const guides: Guide[] = [
         { title: '收到「请求补充」', text: '工单进入「待我补充」状态，并收到钉钉通知。' },
         { title: '在详情里回复', text: '在工单详情补充信息并提交，工单回到工程师处理。' },
       ] },
-      { id: 'confirm', title: '确认解决', summary: '工程师提交解决方案后，由你核实并确认关闭。', image: '/help/detail.png', steps: [
+      { id: 'confirm', title: '确认解决', summary: '工程师完成结案后，由你核实并确认关闭。', image: '/help/detail.png', steps: [
         { title: '核实解决方案', text: '工单进入「待确认」，检查问题是否已经解决。' },
         { title: '确认或重新打开', text: '已解决则「确认已解决」；未解决则「仍未解决」重新打开。' },
       ] },

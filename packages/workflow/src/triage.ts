@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 
 const eligible=(t:any)=>!t.assignee_id&&!t.pending_assignee_id&&
-  (t.status==='QUEUED'||t.service_type==='REQ'&&t.status==='IN_PROGRESS');
+  ['QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR'].includes(t.status);
 async function active(client:PoolClient,id:string|null){
   return !!id&&!!(await client.query('SELECT 1 FROM employees WHERE id=$1 AND active',[id])).rowCount;
 }

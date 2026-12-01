@@ -26,6 +26,7 @@ const audiences: Readonly<Record<string, Audience>> = {
   CONTINUATION_REVOKE: { owner:true, escalation:true },
   ACCEPT_HANDOVER: { requester:true, owner:true },
   DECLINE_HANDOVER: { owner:true, queue:true },
+  RETURN_TO_POOL: { queue:true },
   CANCEL_HANDOVER: { owner:true, queue:true },
   ASSIGN_OFFER: { pending:true, queue:true },
   ACCEPT_OFFER: { requester:true, owner:true },
@@ -65,7 +66,7 @@ export async function notificationRecipients(client: Pick<PoolClient,'query'>, e
       JOIN employees e ON e.active WHERE v.id=$1 AND ($2::text IS NULL OR e.id=$2)
         AND v.detail->>'triageGeneration'=r.generation::text AND r.stage<>'COMPLETED'
         AND t.assignee_id IS NULL AND t.pending_assignee_id IS NULL
-        AND (t.status='QUEUED' OR (t.service_type='REQ' AND t.status='IN_PROGRESS'))
+        AND t.status IN ('QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR')
         AND (e.id=r.coordinator_id OR (v.action IN ('TRIAGE_TRANSFERRED','TRIAGE_ESCALATED') AND EXISTS(
           SELECT 1 FROM role_bindings b WHERE b.employee_id=e.id AND b.role_code='PLATFORM_ADMIN'
           AND b.status='ACTIVE' AND b.valid_from<=clock_timestamp() AND b.valid_to>clock_timestamp())))

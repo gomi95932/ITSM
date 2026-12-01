@@ -205,9 +205,8 @@ assert.equal(outsideRequestDate.data.items.some(row => row.id === req.ticketId),
 reopened = await action(reopened, 'agent-1', 'REASSIGN', { targetGroupId: 'applications', targetAssigneeId: 'agent-2', reason: 'Application diagnosis' });
 reopened = await action(reopened, 'agent-2', 'DECLINE_HANDOVER', { reason: 'Need additional diagnosis' });
 assert.equal((await request(`/reports/summary${window}`, 'agent-1')).data.metrics.acceptedHandovers, 0);
-reopened = await action(reopened, 'agent-1', 'REASSIGN', { targetGroupId: 'applications', targetAssigneeId: 'agent-2', reason: 'Application diagnosis' });
-reopened = await action(reopened, 'agent-1', 'CANCEL_HANDOVER', { reason: 'Continue locally first' });
-assert.equal((await request(`/reports/summary${window}`, 'agent-1')).data.metrics.acceptedHandovers, 0);
+reopened = await action(reopened, 'demo-admin-1', 'ASSIGN_OFFER', { targetAssigneeId: 'agent-1', reason: 'Continue locally first' });
+reopened = await action(reopened, 'agent-1', 'ACCEPT_OFFER', {comment:'Accepted reassignment'});
 reopened = await action(reopened, 'agent-1', 'REASSIGN', { targetGroupId: 'applications', targetAssigneeId: 'agent-2', reason: 'Application diagnosis' });
 const pendingHandover = await request(`/reports/summary${window}&ownerScope=PERSON&employeeId=agent-1`, 'agent-1');
 assert.equal(pendingHandover.data.metrics.pendingAcceptance, 1);

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed,nextTick,onBeforeUnmount,onMounted,ref,watch } from 'vue';
-import { ArrowLeft,ArrowRight,Check,LoaderCircle,Mic,Square,X } from 'lucide-vue-next';
+import { ArrowLeft,ArrowRight,Check,LoaderCircle,Mic,Paperclip,Square,X } from 'lucide-vue-next';
 import type { CatalogItem,CreateTicketInput,DelegationView,Impact,TicketReceipt,Urgency,PriorityEvidence } from '@itsm/contracts';
 import { api,errorText } from '../api';
 import { createRequestKey } from '../request-key';
 import ContentBoundary from './ContentBoundary.vue';
 import {categoryId,categoryName,systemId,systemName} from '../catalog-path';
+import {attachmentAccept,attachmentMime,attachmentSize,uploadTicketAttachment} from '../ticket-attachments';
 
 const props=defineProps<{ catalog:CatalogItem[]; initialCode?:string }>();
 const emit=defineEmits<{ close:[]; created:[id:string] }>();
@@ -21,6 +22,51 @@ function changeSystem(){serviceCode.value='';}
 watch(serviceCode,()=>{if(service.value){category.value=categoryId(service.value);system.value=systemId(service.value);}});
 const requestedValidityDays=ref<number | ''>('');
 const isRequest=computed(()=>service.value?.type==='REQ');
+const attachmentConfig=ref<{configured:boolean;maxBytes:number}>();
+const attachments=ref<{id:string;file:File;state:'ready'|'uploaded'|'failed'|'blocked';message?:string}[]>([]);
+const attachmentError=ref('');
+const createdTicket=ref<TicketReceipt>();
+const pendingAttachments=computed(()=>attachments.value.some(item=>item.state==='ready'||item.state==='failed'));
+onMounted(async()=>{
+  try {attachmentConfig.value=await api<typeof attachmentConfig.value>('/attachment-config');}
+  catch {attachmentConfig.value={configured:false,maxBytes:0};}
+});
+function addFiles(files:File[]) {
+  const config=attachmentConfig.value;
+  if(!config?.configured||busy.value||createdTicket.value)return;
+  attachmentError.value='';
+  const issues:string[]=[];
+  for(const file of files) {
+    if(attachments.value.length>=5){issues.push('每张工单创建时最多添加 5 个附件。');break;}
+    if(!attachmentMime(file)||file.size<1||file.size>config.maxBytes){issues.push(`${file.name} 的格式或大小不符合要求。`);continue;}
+    attachments.value.push({id:createRequestKey(),file,state:'ready'});
+    contentSafe.value=false;
+  }
+  attachmentError.value=issues.join(' ');
+}
+function selectFiles(event:Event) {
+  const input=event.currentTarget as HTMLInputElement;
+  addFiles(Array.from(input.files??[]));
+  input.value='';
+}
+function pasteScreenshot(event:ClipboardEvent) {
+  if(!attachmentConfig.value?.configured)return;
+  const clipboard=event.clipboardData;
+  const images=Array.from(clipboard?.items??[]).filter(item=>item.kind==='file'&&item.type.startsWith('image/'));
+  if(!images.length)return;
+  if(!clipboard?.getData('text/plain'))event.preventDefault();
+  const files=images.flatMap((item,index)=>{
+    const file=item.getAsFile();
+    if(!file)return [];
+    const extension=file.type==='image/png'?'png':file.type==='image/jpeg'?'jpg':null;
+    return extension?[new File([file],`screenshot-${Date.now()}-${index+1}.${extension}`,{type:file.type})]:[file];
+  });
+  addFiles(files);
+}
+function exitForm() {
+  if(createdTicket.value)emit('created',createdTicket.value.id);
+  else emit('close');
+}
 const requestKey=ref(createRequestKey());
 const contentSafe=ref(false),voiceSafe=ref(false);
 const draftNotice=ref('');
@@ -116,15 +162,30 @@ async function submit() {
   busy.value=true;error.value='';
   const allowed=Object.fromEntries(Object.entries(fields.value).filter(([key])=>service.value!.fields.some(field=>field.key===key)));
   const body:CreateTicketInput={contentClass:'GENERAL',serviceCode:serviceCode.value,formVersion:service.value.formVersion,subject:subject.value,description:description.value,impact:impact.value,urgency:urgency.value,fields:allowed,...(isRequest.value?{requestedValidityDays:Number(requestedValidityDays.value)}:{}),...(draftId.value?{draftId:draftId.value}:{}),...(delegationId.value?{delegationId:delegationId.value}:{})};
-  try{const result=await api<TicketReceipt>('/tickets',{method:'POST',body,key:requestKey.value});emit('created',result.id);}
+  try{
+    const result=createdTicket.value??await api<TicketReceipt>('/tickets',{method:'POST',body,key:requestKey.value});
+    createdTicket.value=result;
+    for(const item of attachments.value) {
+      if(disposed)return;
+      if(item.state==='uploaded'||item.state==='blocked')continue;
+      try {
+        const state=await uploadTicketAttachment(result.id,item.file,'PUBLIC',attachmentConfig.value?.maxBytes??0);
+        item.state=state==='CLEAN'?'uploaded':'blocked';
+        item.message=state==='CLEAN'?'已上传':'未通过安全扫描';
+      } catch(e) {
+        item.state='failed';item.message=errorText(e);
+      }
+    }
+    if(!disposed&&attachments.value.every(item=>item.state==='uploaded'))emit('created',result.id);
+  }
   catch(e){error.value=errorText(e);}finally{busy.value=false;}
 }
 </script>
 
 <template>
   <section class="request-page">
-    <button class="text-button" @click="emit('close')"><ArrowLeft :size="17"/> 返回</button>
-    <div class="page-title"><div><p class="eyebrow">IT 服务台</p><h1>{{isRequest?'提交服务申请':'提交报障'}}</h1></div><button class="icon-button" title="语音输入" aria-label="语音输入" @click="openVoice"><Mic :size="20"/></button></div>
+    <button v-if="!createdTicket" class="text-button" :disabled="busy" @click="exitForm"><ArrowLeft :size="17"/> 返回</button>
+    <div class="page-title"><div><p class="eyebrow">IT 服务台</p><h1>{{isRequest?'提交服务申请':'提交报障'}}</h1></div><button v-if="!createdTicket" class="icon-button" title="语音输入" aria-label="语音输入" :disabled="busy" @click="openVoice"><Mic :size="20"/></button></div>
     <p v-if="review&&delegationId" class="muted">申请人：{{delegations.find(item=>item.id===delegationId)?.requesterName}}（授权代报）</p>
     <p v-if="draftNotice&&!review" role="status" class="muted">{{draftNotice}}</p>
     <form v-if="!review" class="request-form" @submit.prevent="check">
@@ -133,7 +194,16 @@ async function submit() {
       <label v-if="systems.length">业务系统<select v-model="system" aria-label="业务系统" @change="changeSystem"><option value="">全部</option><option v-for="item in systems" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
       <label>服务类型 <span class="required">*</span><select v-model="serviceCode" required aria-label="服务类型" :disabled="!category"><option value="" disabled>请选择</option><option v-for="item in selectable" :key="item.code" :value="item.code">{{ item.navigation?.path.at(-1)?.name??item.name }}</option></select></label>
       <label>{{isRequest?'申请标题':'问题标题'}} <span class="required">*</span><input v-model="subject" required maxlength="200" :placeholder="isRequest?'例如：申请 WMS 出库查询权限':'例如：WMS 登录后无法打开出库页面'"/></label>
-      <label>{{isRequest?'申请说明':'详细情况'}} <span class="required">*</span><textarea v-model="description" required maxlength="10000" rows="5" :placeholder="isRequest?'说明申请用途及所需范围':'遇到了什么问题？从什么时候开始？'"/></label>
+      <div>
+        <label>{{isRequest?'申请说明':'详细情况'}} <span class="required">*</span><textarea v-model="description" required maxlength="10000" rows="5" :aria-describedby="attachmentConfig?.configured?'form-attachment-hint':undefined" :placeholder="isRequest?'说明申请用途及所需范围':'遇到了什么问题？从什么时候开始？'" @paste="pasteScreenshot"/></label>
+        <div v-if="attachmentConfig?.configured" class="draft-attachments">
+          <label><span><Paperclip :size="16"/> 添加附件</span><input type="file" multiple :accept="attachmentAccept" @change="selectFiles"/></label>
+          <p id="form-attachment-hint" class="caption">最多 5 个附件，每个不超过 {{attachmentSize(attachmentConfig.maxBytes)}}。可在描述框粘贴 PNG 或 JPG 截图。</p>
+          <p v-if="attachmentError" class="error-banner" role="alert">{{attachmentError}}</p>
+          <ul v-if="attachments.length"><li v-for="(item,index) in attachments" :key="item.id"><span>{{item.file.name}} · {{attachmentSize(item.file.size)}}</span><button type="button" class="icon-button" :title="'移除 '+item.file.name" :aria-label="'移除 '+item.file.name" @click="attachments.splice(index,1)"><X :size="16"/></button></li></ul>
+        </div>
+        <p v-else-if="attachmentConfig" class="caption">当前环境尚未开放附件上传。</p>
+      </div>
       <div class="form-grid"><label>影响范围 <span class="required">*</span><select v-model="impact" required aria-label="影响范围"><option value="" disabled>请选择</option><option value="INDIVIDUAL">仅我一人</option><option value="DEPARTMENT">部门 / 多人</option><option value="COMPANY">全公司 / 核心生产</option></select></label><label>紧急程度 <span class="required">*</span><select v-model="urgency" required aria-label="紧急程度"><option value="" disabled>请选择</option><option value="LOW">可正常工作，部分受影响</option><option value="MEDIUM">工作明显受影响</option><option value="HIGH">工作中断，暂无替代方式</option></select></label></div>
       <div v-if="priorityEvidence&&description===evidenceText" class="detail-section"><strong>分级待核对</strong><p v-if="priorityEvidence.impactQuote">{{priorityEvidence.impact==='COMPANY'?'全公司 / 核心生产':priorityEvidence.impact==='DEPARTMENT'?'部门 / 多人':'单人'}} · 依据：{{priorityEvidence.impactQuote}}</p><p v-if="priorityEvidence.urgencyQuote">{{priorityEvidence.urgency==='HIGH'?'工作中断':priorityEvidence.urgency==='MEDIUM'?'明显影响':'可计划'}} · 依据：{{priorityEvidence.urgencyQuote}}</p><p v-if="!priorityEvidence.impact||!priorityEvidence.urgency" class="muted">影响范围或中断情况仍需补充。</p><button type="button" class="secondary" :disabled="!priorityEvidence.impact&&!priorityEvidence.urgency" @click="adoptPriorityEvidence"><Check :size="16"/>确认采用建议</button></div>
       <label v-for="field in service?.fields ?? []" :key="field.key">{{field.label}} <span v-if="field.required" class="required">*</span><select v-if="field.options" v-model="fields[field.key]" :required="field.required" :aria-label="field.label"><option value="">请选择</option><option v-for="option in field.options" :key="option">{{option}}</option></select><input v-else v-model="fields[field.key]" :required="field.required" :aria-label="field.label" maxlength="500"/></label>
@@ -143,7 +213,7 @@ async function submit() {
       <div class="form-footer"><button type="button" class="secondary" @click="emit('close')">取消</button><button class="primary" type="submit">核对信息 <ArrowRight :size="17"/></button></div>
     </form>
     <div v-else class="review-page">
-      <h2>{{isRequest?'确认申请信息':'确认报障信息'}}</h2>
+      <h2>{{createdTicket?'工单已提交':isRequest?'确认申请信息':'确认报障信息'}}</h2>
       <dl class="fact-list"><dt>服务</dt><dd>{{service?.navigationPath?.join(' / ')||service?.name}}</dd><dt>标题</dt><dd>{{subject}}</dd>
         <dt>{{isRequest?'申请说明':'详细情况'}}</dt><dd class="multiline">{{description}}</dd>
         <dt>影响范围</dt><dd>{{({INDIVIDUAL:'仅我一人',DEPARTMENT:'部门 / 多人',COMPANY:'全公司 / 核心生产'})[impact || 'INDIVIDUAL']}}</dd>
@@ -151,9 +221,13 @@ async function submit() {
         <template v-for="field in service?.fields ?? []" :key="field.key"><dt>{{field.label}}</dt><dd>{{fields[field.key] || '未填写'}}</dd></template>
         <template v-if="isRequest"><dt>申请有效天数</dt><dd>{{requestedValidityDays}} 天</dd></template>
       </dl>
-      <p class="muted">{{isRequest?'提交后进入审批，审批通过后安排交付。':'提交后由服务台受理。'}}</p>
+      <ul v-if="attachments.length" class="draft-attachments" aria-label="待提交附件">
+        <li v-for="item in attachments" :key="item.id"><span>{{item.file.name}}</span><span :class="{'danger-text':item.state==='failed'||item.state==='blocked'}">{{item.message??'待上传'}}</span></li>
+      </ul>
+      <p v-if="createdTicket" role="status">{{createdTicket.number}}{{busy?' · 正在上传附件':''}}</p>
+      <p v-else class="muted">{{isRequest?'提交后进入审批，审批通过后安排交付。':'提交后由服务台受理。'}}</p>
       <p v-if="error" role="alert" class="error-banner">{{error}}</p>
-      <div class="form-footer"><button class="secondary" :disabled="busy" @click="review=false">返回修改</button><button class="primary" :disabled="busy" @click="submit"><LoaderCircle v-if="busy" :size="17" class="spin"/><Check v-else :size="17"/> 确认提交</button></div>
+      <div class="form-footer"><button class="secondary" :disabled="busy" @click="createdTicket?exitForm():review=false">{{createdTicket?'查看已提交工单':'返回修改'}}</button><button v-if="!createdTicket||pendingAttachments" class="primary" :disabled="busy" @click="submit"><LoaderCircle v-if="busy" :size="17" class="spin"/><Check v-else :size="17"/> {{createdTicket?(busy?'正在上传附件':'重试未上传附件'):'确认提交'}}</button></div>
     </div>
     <div v-if="voiceOpen" class="modal-backdrop" @click.self="!recording&&!voiceBusy&&!requestingMic&&(voiceOpen=false)">
       <section role="dialog" aria-modal="true" aria-labelledby="voice-title" class="modal">
@@ -176,3 +250,10 @@ async function submit() {
     </div>
   </section>
 </template>
+<style scoped>
+.draft-attachments{margin-top:10px}
+.draft-attachments input{max-width:100%}
+.draft-attachments ul,ul.draft-attachments{list-style:none;padding:0}
+.draft-attachments li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0}
+.draft-attachments li span{min-width:0;overflow-wrap:anywhere}
+</style>

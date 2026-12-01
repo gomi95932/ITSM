@@ -1,4 +1,4 @@
-import {test,expect} from './fixtures';
+import {test,expect,selectEmployeeService} from './fixtures';
 
 test('catalog grouping preserves service selection and the existing incident submission flow',async({page})=>{
   const suffix=String(Date.now()),category=`网络服务 ${suffix}`,subcategory='办公网络支持';
@@ -51,8 +51,6 @@ test('catalog grouping preserves service selection and the existing incident sub
   await expect(panel.getByRole('textbox',{name:'目录名称'})).toHaveValue(category);
   await page.getByRole('button',{name:'服务目录',exact:true}).click();
   await expect(page.getByRole('navigation',{name:'服务分类'}).getByRole('button',{name:new RegExp(category)})).toBeVisible();
-  await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
-  await page.getByRole('button',{name:'服务目录',exact:true}).click();
   await page.getByRole('navigation',{name:'服务分类'}).getByRole('button',{name:new RegExp(category)}).click();
   await page.getByRole('combobox',{name:'业务系统或子分类'}).selectOption({label:subcategory});
   const network=page.getByRole('button',{name:/网络与 VPN/});
@@ -67,7 +65,9 @@ test('catalog grouping preserves service selection and the existing incident sub
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:'test-results/catalog-navigation-mobile.png',fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await network.click();
+  await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
+  await expect(page.getByRole('button',{name:'服务目录',exact:true})).toHaveCount(0);
+  await selectEmployeeService(page,'INC-NET');
   await expect(page.getByRole('combobox',{name:'服务类型',exact:true})).toHaveValue('INC-NET');
   await page.getByRole('textbox',{name:'问题标题'}).fill(`目录分组回归 ${suffix}`);
   await page.getByRole('textbox',{name:'详细情况'}).fill('办公室网络连接不稳定，请检查网络。');

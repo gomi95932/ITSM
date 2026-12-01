@@ -8,7 +8,7 @@ test('an approved unclaimed request can be dispatched without inventing a person
   const request:Ownership={...queued,service_type:'REQ',status:'IN_PROGRESS'};
   for(const action of ['REASSIGN','ASSIGN_OFFER'] as const){
     assert.equal(ownershipDenial(request,'a',true,action),undefined);
-    assert.equal(ownershipDenial({...request,service_type:'INC'},'a',true,action),'PERSONAL_OWNER_REQUIRED');
+    assert.equal(ownershipDenial({...request,service_type:'INC'},'a',true,action),undefined);
     assert.equal(ownershipDenial(request,'a',false,action),'OWNER_GROUP_REQUIRED');
   }
   for(const action of ['RESOLVE','WAIT_VENDOR','RESUME_VENDOR','REQUEST_INFO'] as const)
@@ -25,20 +25,29 @@ test('only an unassigned group ticket can be claimed; a peer cannot act for its 
     assert.equal(ownershipDenial(owned,'b',true,action),'PERSONAL_OWNER_REQUIRED');
   assert.equal(ownershipDenial(owned,'a',true,'RESOLVE'),undefined);
 });
-test('only the current member owner can resume vendor processing, including during a pending handover',()=>{
+test('vendor processing is available to the current member owner only outside a pending handover',()=>{
   const waiting:Ownership={...queued,status:'WAITING_VENDOR',assignee_id:'a',pending_assignee_id:'b',assignment_kind:'HANDOVER'};
-  assert.equal(ownershipDenial(waiting,'a',true,'RESUME_VENDOR'),undefined);
-  assert.equal(ownershipDenial(waiting,'a',false,'RESUME_VENDOR'),'OWNER_GROUP_REQUIRED');
+  assert.equal(ownershipDenial(waiting,'a',true,'RESUME_VENDOR'),'HANDOVER_PENDING');
+  assert.equal(ownershipDenial({...waiting,pending_assignee_id:null},'a',true,'RESUME_VENDOR'),undefined);
+  assert.equal(ownershipDenial({...waiting,pending_assignee_id:null},'a',false,'RESUME_VENDOR'),'OWNER_GROUP_REQUIRED');
   for(const actor of ['b','c'])
     assert.equal(ownershipDenial(waiting,actor,true,'RESUME_VENDOR'),'PERSONAL_OWNER_REQUIRED');
   assert.equal(ownershipDenial({...waiting,assignee_id:null},'b',true,'RESUME_VENDOR'),'PERSONAL_OWNER_REQUIRED');
 });
 test('handover is explicit and only its named recipient accepts or declines',()=>{
-  const pending:Ownership={...queued,pending_assignee_id:'b',assignment_kind:'HANDOVER'};
+  const unclaimed:Ownership={...queued,pending_assignee_id:'b',assignment_kind:'HANDOVER'};
+  const pending:Ownership={...unclaimed,status:'IN_PROGRESS',assignee_id:'a'};
+  assert.equal(ownershipDenial(unclaimed,'a',true,'CANCEL_HANDOVER'),undefined);
+  assert.equal(ownershipDenial(unclaimed,'a',false,'CANCEL_HANDOVER'),'OWNER_GROUP_REQUIRED');
   assert.equal(ownershipDenial(pending,'a',true,'ACCEPT'),'HANDOVER_PENDING');
   assert.equal(ownershipDenial(pending,'a',true,'REASSIGN'),'HANDOVER_PENDING');
-  assert.equal(ownershipDenial(pending,'a',true,'CANCEL_HANDOVER'),undefined);
-  assert.equal(ownershipDenial(pending,'a',true,'ACCEPT_HANDOVER'),'HANDOVER_TARGET_REQUIRED');
+  assert.equal(ownershipDenial(pending,'a',true,'CANCEL_HANDOVER'),'HANDOVER_PENDING');
+  assert.equal(ownershipDenial(pending,'a',true,'RESOLVE'),'HANDOVER_PENDING');
+  assert.equal(ownershipDenial(pending,'a',true,'REQUEST_INFO'),'HANDOVER_PENDING');
+  assert.equal(ownershipDenial(pending,'a',true,'RETURN_TO_POOL'),'HANDOVER_PENDING');
+  assert.equal(ownershipDenial({...pending,pending_assignee_id:null},'a',true,'RETURN_TO_POOL'),undefined);
+  assert.equal(ownershipDenial({...pending,pending_assignee_id:null},'b',true,'RETURN_TO_POOL'),'PERSONAL_OWNER_REQUIRED');
+  assert.equal(ownershipDenial(pending,'a',true,'ACCEPT_HANDOVER'),'HANDOVER_PENDING');
   assert.equal(ownershipDenial(pending,'b',false,'ACCEPT_HANDOVER'),undefined);
   assert.equal(ownershipDenial(pending,'b',false,'DECLINE_HANDOVER'),undefined);
   assert.equal(ownershipDenial(queued,'a',true,'CANCEL_HANDOVER'),'HANDOVER_NOT_PENDING');

@@ -24,6 +24,15 @@ for (const viewport of [{ name:'desktop', width:1440, height:900 }, { name:'mobi
     await form.getByRole('checkbox', { name:'本次内容不含密码、密钥及安全事件证据' }).check();
     await form.getByRole('button', { name:'请求补充', exact:true }).click();
     const waiting = page.getByRole('region', { name:'等待跟进', exact:true });
+    async function vendorAction(action:string,extra:object) {
+      const headers={'X-Dev-User':'agent-1'};
+      const response=await page.request.get(`/api/v1/tickets/${f.ticketId}`,{headers});
+      const {version}=await response.json();
+      const updated=await page.request.post(`/api/v1/tickets/${f.ticketId}/actions`,{
+        headers:{...headers,'Idempotency-Key':randomUUID()},data:{action,expectedVersion:version,contentClass:'GENERAL',...extra}});
+      expect(updated.ok(),await updated.text()).toBe(true);
+      await page.getByRole('button',{name:'刷新工单',exact:true}).click();
+    }
     await expect(waiting).toContainText('等待用户配合时间');
     await expect(waiting).toContainText('2099');
     await expect(page.getByRole('alert')).toHaveCount(0);
@@ -43,14 +52,10 @@ for (const viewport of [{ name:'desktop', width:1440, height:900 }, { name:'mobi
     await page.getByRole('combobox', { name:'开发身份' }).selectOption('agent-1');
     await expect(page.getByRole('heading', { name:'我提交的工单', exact:true })).toBeVisible();
     await page.goto(`/#/tickets/${f.ticketId}`);
-    await page.getByRole('button', { name:'等待厂商', exact:true }).click();
-    await form.getByRole('textbox', { name:'回复内容', exact:true }).fill('Waiting for a replacement part');
-    await form.getByRole('combobox', { name:'等待原因', exact:true }).selectOption('VENDOR_PARTS');
-    await form.getByLabel('下次跟进时间', { exact:true }).fill('2099-06-01T10:30');
-    await form.getByRole('textbox', { name:'厂商工单号', exact:true }).fill('CI-UI-VENDOR');
-    await form.getByRole('textbox', { name:'跟进负责人', exact:true }).fill('Current engineer');
-    await form.getByRole('checkbox', { name:'本次内容不含密码、密钥及安全事件证据' }).check();
-    await form.getByRole('button', { name:'等待厂商', exact:true }).click();
+    await expect(page.getByRole('button', { name:'等待厂商', exact:true })).toHaveCount(0);
+    const vendorDetails={comment:'Waiting for a replacement part',waitingReason:'VENDOR_PARTS',dueAt:'2099-06-01T10:30:00.000Z',
+      vendorReference:'CI-UI-VENDOR',vendorOwner:'Current engineer'};
+    await vendorAction('WAIT_VENDOR',vendorDetails);
     await expect(waiting).toContainText('等待备件或物料');
     await expect(waiting).toContainText('2099');
     await page.getByRole('combobox', { name:'开发身份' }).selectOption('employee-1');
@@ -61,25 +66,14 @@ for (const viewport of [{ name:'desktop', width:1440, height:900 }, { name:'mobi
     await page.getByRole('combobox', { name:'开发身份' }).selectOption('agent-1');
     await expect(page.getByRole('heading', { name:'我提交的工单', exact:true })).toBeVisible();
     await page.goto(`/#/tickets/${f.ticketId}`);
-    await page.getByRole('button', { name:'恢复处理', exact:true }).click();
-    const explanation=form.getByRole('textbox', { name:'继续处理说明', exact:true });
-    await expect(explanation).toHaveAttribute('required','');
-    await explanation.fill('Replacement received; verifying recovery');
-    await form.getByRole('checkbox', { name:'本次内容不含密码、密钥及安全事件证据' }).check();
-    await form.getByRole('button', { name:'恢复处理', exact:true }).click();
+    await expect(page.getByRole('button', { name:'恢复处理', exact:true })).toHaveCount(0);
+    await vendorAction('RESUME_VENDOR',{comment:'Replacement received; verifying recovery'});
     await expect(waiting).toHaveCount(0);
     await expect(page.getByText('已恢复处理', { exact:true })).toBeVisible();
     await expect(page.getByRole('button', { name:'恢复处理', exact:true })).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.getByRole('button', { name:'等待厂商', exact:true }).click();
-    await form.getByRole('textbox', { name:'回复内容', exact:true }).fill('A new vendor verification window');
-    await form.getByRole('combobox', { name:'等待原因', exact:true }).selectOption('VENDOR_PARTS');
-    await form.getByLabel('下次跟进时间', { exact:true }).fill('2099-06-02T10:30');
-    await form.getByRole('textbox', { name:'厂商工单号', exact:true }).fill('CI-UI-VENDOR-2');
-    await form.getByRole('textbox', { name:'跟进负责人', exact:true }).fill('Current engineer');
-    await form.getByRole('checkbox', { name:'本次内容不含密码、密钥及安全事件证据' }).check();
-    await form.getByRole('button', { name:'等待厂商', exact:true }).click();
+    await vendorAction('WAIT_VENDOR',{...vendorDetails,dueAt:'2099-06-02T10:30:00.000Z',vendorReference:'CI-UI-VENDOR-2'});
     await expect(waiting).toContainText('等待备件或物料');
     await sql(`UPDATE tickets SET waiting_since=clock_timestamp()-interval '2 hours',waiting_due_at=clock_timestamp()-interval '1 hour'
       WHERE id=${q(f.ticketId)}`);

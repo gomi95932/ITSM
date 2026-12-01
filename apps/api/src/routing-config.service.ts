@@ -84,12 +84,12 @@ export class RoutingConfigService {
       e.display_name AS coordinator_name FROM ticket_triage_responsibilities r JOIN tickets t ON t.id=r.ticket_id
       LEFT JOIN employees e ON e.id=r.coordinator_id WHERE r.stage<>'COMPLETED'
       AND t.assignee_id IS NULL AND t.pending_assignee_id IS NULL
-      AND (t.status='QUEUED' OR (t.service_type='REQ' AND t.status='IN_PROGRESS'))
+      AND t.status IN ('QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR')
       ORDER BY r.updated_at,r.ticket_id LIMIT 200`);
     const counts=(await this.db.pool.query(`SELECT count(*)::integer AS pending,
       count(*) FILTER(WHERE r.stage='ESCALATED')::integer AS escalated FROM ticket_triage_responsibilities r
       JOIN tickets t ON t.id=r.ticket_id WHERE r.stage<>'COMPLETED' AND t.assignee_id IS NULL AND t.pending_assignee_id IS NULL
-      AND (t.status='QUEUED' OR (t.service_type='REQ' AND t.status='IN_PROGRESS'))`)).rows[0];
+      AND t.status IN ('QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR')`)).rows[0];
     return {policy,backlog:backlog.rows,counts};
   }
 
@@ -142,7 +142,7 @@ export class RoutingConfigService {
       const responsibility=(await client.query('SELECT * FROM ticket_triage_responsibilities WHERE ticket_id=$1 FOR UPDATE',[body.ticketId])).rows[0];
       if(!ticket||ticket.version!==body.expectedVersion||!current?.enabled||current.version!==body.expectedPolicyVersion
         ||!responsibility||responsibility.stage==='COMPLETED'||ticket.assignee_id||ticket.pending_assignee_id
-        ||!(ticket.status==='QUEUED'||ticket.service_type==='REQ'&&ticket.status==='IN_PROGRESS'))
+        ||!['QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR'].includes(ticket.status))
         throw new ConflictException({code:'TRIAGE_VERSION_CONFLICT'});
       await completeTriage(client,ticket.id,actor.id);
       await ensureTriage(client,ticket.id,`MANUAL_TRANSFER: ${String(body.reason).trim()}`,actor.id);

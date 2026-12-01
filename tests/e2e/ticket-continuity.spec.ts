@@ -17,10 +17,15 @@ test('withdrawn appointment requires independently reviewed continuity or superv
     await expect(page.locator('.action-form:visible')).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
   }
+  async function management(name:string) {
+    const menu=page.locator('details').filter({has:page.getByText('调度与授权',{exact:true})});
+    if(await menu.getAttribute('open')===null)await menu.locator('summary').click();
+    await menu.getByRole('button',{name,exact:true}).click();
+  }
   await as(f.owner);
   await expect(page.getByRole('status')).toContainText('当前负责人任职已失效');
-  await expect(page.getByRole('button',{name:'提交解决方案',exact:true})).toHaveCount(0);
-  await page.getByRole('button',{name:'申请限期处理',exact:true}).click();
+  await expect(page.getByRole('button',{name:'完成结案',exact:true})).toHaveCount(0);
+  await management('申请限期处理');
   await page.getByRole('textbox',{name:'原因',exact:true}).fill('原工程师在交接窗口内继续完成原单');
   const deadline=new Date(Date.now()+3600000);
   const local=new Date(deadline.getTime()-deadline.getTimezoneOffset()*60000).toISOString().slice(0,16);
@@ -34,17 +39,17 @@ test('withdrawn appointment requires independently reviewed continuity or superv
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 
   await as(f.lead);
-  await page.getByRole('button',{name:'批准限期处理',exact:true}).click();
+  await management('批准限期处理');
   await page.getByRole('textbox',{name:'原因',exact:true}).fill('独立核对人员、工单和截止时间');
   await expect(page.getByRole('combobox',{name:'授权记录',exact:true})).not.toHaveValue('');
   await submit('批准限期处理');
   await expect(page.getByRole('region',{name:'责任连续性',exact:true})).toContainText('已批准');
-  await as(f.owner);await expect(page.getByRole('button',{name:'提交解决方案',exact:true})).toBeVisible();
+  await as(f.owner);await expect(page.getByRole('button',{name:'完成结案',exact:true})).toBeVisible();
 
-  await as(f.lead);await page.getByRole('button',{name:'立即撤销授权',exact:true}).click();
+  await as(f.lead);await management('立即撤销授权');
   await page.getByRole('textbox',{name:'原因',exact:true}).fill('进入正式交接阶段');await submit('立即撤销授权');
   await expect(page.getByRole('region',{name:'责任连续性',exact:true})).toContainText('已撤销');
-  await page.getByRole('button',{name:'主管发起交接',exact:true}).click();
+  await management('主管发起交接');
   await page.getByRole('textbox',{name:'原因',exact:true}).fill('主管指定接替工程师并等待本人确认');
   await page.getByRole('combobox',{name:'目标支持组',exact:true}).selectOption(f.group);
   await page.getByRole('combobox',{name:'接收人',exact:true}).selectOption(f.peer);

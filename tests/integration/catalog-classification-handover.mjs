@@ -6,6 +6,7 @@ import pg from 'pg';
 import {TicketsService} from '../../apps/api/dist/tickets.service.js';
 import {CatalogNavigationService} from '../../apps/api/dist/catalog-navigation.service.js';
 import {WorkspaceController} from '../../apps/api/dist/workspace.controller.js';
+import {FulfillmentService} from '../../apps/api/dist/fulfillment.service.js';
 import {SlaService} from '../../apps/api/dist/sla.service.js';
 import {recoverOwnership} from '../../apps/worker/dist/ownership-recovery.js';
 import {expireAssignments} from '../../apps/worker/dist/assignment-expiry.js';
@@ -178,8 +179,48 @@ try{
   await action(assigned.id,requester.id,'CONFIRM',{comment:'Confirmed'});
   assert.equal((await row(assigned.id)).status,'CLOSED');
 
-  for(const [label,end] of [['decline',async id=>action(id,engineer.id,'DECLINE_HANDOVER',{reason:'Wrong engineer'})],
-    ['cancel',async id=>action(id,desk.id,'CANCEL_HANDOVER',{reason:'Triage revised'})],
+  const returned=await create();
+  await action(returned.id,desk.id,'ACCEPT',{comment:'Initial response'});
+  const returnSla=(await pool.query('SELECT * FROM sla_cycles WHERE ticket_id=$1',[returned.id])).rows;
+  await action(returned.id,desk.id,'RETURN_TO_POOL',{reason:'Needs reassignment to another engineer'});
+  assert.equal((await row(returned.id)).assignee_id,null);
+  assert.equal((await tickets.get(desk,returned.id)).canClaim,false);
+  assert.deepEqual((await pool.query('SELECT * FROM sla_cycles WHERE ticket_id=$1',[returned.id])).rows,returnSla);
+
+  const requestId=randomUUID(),approvalId=randomUUID();
+  await pool.query(`INSERT INTO tickets(id,number,requester_id,submitted_by_id,owner_group_id,assignee_id,
+    service_code,service_type,form_version,subject,description,fields,impact,urgency,priority,status)
+    VALUES($1,$2,$3,$3,'service-desk',$4,'REQ-ACCOUNT','REQ',1,'Delivery handover boundary','Synthetic request','{}',
+      'INDIVIDUAL','MEDIUM','P3','IN_PROGRESS')`,[requestId,`REQ-${requestId}`,requester.id,desk.id]);
+  await pool.query(`INSERT INTO request_approvals(id,ticket_id,corp_id,snapshot,expires_at,state,provider_instance_id,last_verified_at)
+    VALUES($1::uuid,$2,'synthetic-corp',$3,now()+interval '1 day','APPROVED',$1::uuid::text,now())`,
+    [approvalId,requestId,JSON.stringify({applicant:{employeeId:requester.id},approvers:[]})]);
+  const handover={targetGroupId:'service-desk',targetAssigneeId:'agent-3',reason:'Reassign approved request'};
+  await action(requestId,desk.id,'REASSIGN',handover);
+  const delivery=new FulfillmentService(db,intake),previousDelivery=process.env.ENABLE_MANUAL_REQUEST_DELIVERY;
+  process.env.ENABLE_MANUAL_REQUEST_DELIVERY='true';
+  try{
+    await assert.rejects(delivery.enqueueDelivery(desk,approvalId,'PREPARE',{expectedVersion:0,contentClass:'GENERAL'},randomUUID()),
+      error=>error.getResponse().code==='HANDOVER_PENDING');
+    await action(requestId,'agent-3','ACCEPT_HANDOVER',{comment:'Accepted approved request'});
+    const command=await delivery.enqueueDelivery(actor('agent-3'),approvalId,'PREPARE',{expectedVersion:0,contentClass:'GENERAL'},randomUUID());
+    const assertDeliveryHold=async()=>{
+      assert.equal((await tickets.get(actor('agent-3'),requestId)).requestDeliveryHoldsAssignment,true);
+      await assert.rejects(action(requestId,'agent-3','RETURN_TO_POOL',{reason:'Cannot abandon pending delivery'}),
+        error=>error.getResponse().code==='REQUEST_DELIVERY_HOLDS_ASSIGNMENT');
+    };
+    await assertDeliveryHold();
+    await pool.query(`UPDATE request_delivery_commands SET state='SUCCEEDED',result='{}',completed_at=now() WHERE id=$1`,[command.id]);
+    await pool.query(`INSERT INTO request_fulfillments(approval_id,ticket_id,assignee_id,ready_until)
+      VALUES($1,$2,'agent-3',now()+interval '1 hour')`,[approvalId,requestId]);
+    await assertDeliveryHold();
+    assert.equal((await row(requestId)).assignee_id,'agent-3');
+  }finally{
+    if(previousDelivery===undefined)delete process.env.ENABLE_MANUAL_REQUEST_DELIVERY;
+    else process.env.ENABLE_MANUAL_REQUEST_DELIVERY=previousDelivery;
+  }
+
+  for(const [label,end] of [['return',async id=>action(id,engineer.id,'DECLINE_HANDOVER',{reason:'Wrong engineer'})],
     ['timeout',async id=>{
       await pool.query("UPDATE tickets SET assignment_due_at=clock_timestamp()-interval '1 second' WHERE id=$1",[id]);
       await expireAssignments(pool,async(client,current,kind,detail)=>{
@@ -198,10 +239,20 @@ try{
       const revoked={...config,appointments:appointments.filter(a=>a.employeeId!==engineer.id)};
       await pool.query('INSERT INTO service_structure_versions(version,config) VALUES(3,$1)',[JSON.stringify(revoked)]);
     }
-    await end(id);await unchanged(id,before);
+    const sla=(await pool.query('SELECT * FROM sla_cycles WHERE ticket_id=$1',[id])).rows;
+    await assert.rejects(action(id,desk.id,'CANCEL_HANDOVER',{reason:'Attempt to withdraw'}),error=>error.getResponse().code==='HANDOVER_PENDING');
+    await end(id);
     const after=await row(id);
     assert.equal(after.pending_assignee_id,null,label);
     assert.equal(after.pending_classification,null,label);
+    assert.equal(after.assignee_id,null,label);
+    assert.equal(after.owner_group_id,before.owner_group_id,label);
+    assert.equal(after.service_code,before.service_code,label);
+    assert.deepEqual(after.navigation_snapshot,before.navigation_snapshot,label);
+    assert.deepEqual((await pool.query('SELECT * FROM sla_cycles WHERE ticket_id=$1',[id])).rows,sla,label);
+    await assert.rejects(action(id,desk.id,'ACCEPT',{comment:'Attempt to reclaim'}),error=>error.getResponse().code==='TICKET_REASSIGNMENT_REQUIRED');
+    await action(id,admin.id,'ASSIGN_OFFER',{targetAssigneeId:desk.id,reason:'Dispatcher explicitly restored assignment'});
+    await action(id,desk.id,'ACCEPT_OFFER',{comment:'Accepted reassignment'});
     await action(id,desk.id,'RESOLVE',{comment:'Resolved at service desk',resolutionCategory:'FIX',evidence:'Verified in test'});
     await action(id,requester.id,'CONFIRM',{comment:'Confirmed'});
     assert.equal((await row(id)).status,'CLOSED',label);
@@ -220,7 +271,7 @@ try{
       enabled:false,sortOrder:999,systemId:null,serviceCode:'INC-NEW-DRAFT'}],
     reason:'Bind new service as disabled draft',contentClass:'GENERAL'});
   assert.equal((await workspace.catalog({})).items.some(item=>item.code==='INC-NEW-DRAFT'),false);
-  console.log('Catalog classification handover verified: ERP directory, disabled ancestors, new service binding, administrator assignment, follow-up during handover, atomic acceptance, rejection, cancellation, timeout, revocation, SLA, audit, resolution');
+  console.log('Catalog classification handover verified: ERP directory, disabled ancestors, new service binding, administrator assignment, follow-up during handover, atomic acceptance, returns, timeout, revocation, SLA, audit, resolution, and request delivery protection');
 }finally{
   if(pool)await pool.end();
   let remaining;

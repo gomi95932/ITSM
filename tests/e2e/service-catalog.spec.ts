@@ -1,4 +1,4 @@
-import { test,expect } from './fixtures';
+import { test,expect,selectEmployeeService } from './fixtures';
 import {recordedOperation} from './operation-log-helpers';
 
 test('administrators configure a new service domain through actual employee intake without changing code',async({page})=>{
@@ -108,8 +108,7 @@ test('administrators configure a new service domain through actual employee inta
   await directory.getByRole('button',{name:'保存并生效',exact:true}).click();
   await expect(directory.getByRole('status')).toHaveText('服务目录已保存并生效');
   await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
-  await page.getByRole('button',{name:'服务目录',exact:true}).click();
-  await page.getByRole('button',{name:new RegExp(name)}).click();
+  await selectEmployeeService(page,code);
   await page.getByRole('textbox',{name:'问题标题'}).fill(`试验设备不可用 ${suffix}`);
   await page.getByRole('textbox',{name:'详细情况'}).fill('设备无响应，请检查连接和运行状态');
   await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
@@ -128,6 +127,7 @@ test('administrators configure a new service domain through actual employee inta
   await form.getByRole('button',{name:'确认目录草稿',exact:true}).click();
   await publish(`停用试验设备服务 ${suffix}`,false);
   await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
-  await page.getByRole('button',{name:'服务目录',exact:true}).click();
-  await expect(page.getByRole('button',{name:new RegExp(name)})).toHaveCount(0);
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  const available=await page.request.get('/api/v1/catalog',{headers:{'X-Dev-User':'employee-1'}});
+  expect((await available.json()).items.some((item:{code:string})=>item.code===code)).toBe(false);
 });
