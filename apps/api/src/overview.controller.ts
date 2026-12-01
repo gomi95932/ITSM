@@ -16,6 +16,8 @@ export class OverviewController {
   @Get('service-overview')
   async serviceOverview(@Headers() h: HeadersMap): Promise<ServiceOverviewResponse> {
     const actor = await this.identity(h);
+    if (!actor.groups.length && !actor.canManageRouting && !actor.canCoordinate)
+      throw new NotFoundException();
     const rows = await this.db.pool.query(`SELECT c.code, c.name, c.type, c.published,
         g.id AS group_id, g.name AS group_name,
         r."domainId" AS domain_id, d.name AS domain_name,

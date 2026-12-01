@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed,onMounted,ref,watch } from 'vue';
 import { ArrowLeft,Check,Clock3,LoaderCircle,RefreshCw,Tags } from 'lucide-vue-next';
-import { USER_WAIT_REASONS,VENDOR_WAIT_REASONS,type WaitReason,type CatalogItem,type Priority,type SessionUser,type TicketAction,type TicketActionInput,type TicketView } from '@itsm/contracts';
+import { USER_WAIT_REASONS,type WaitReason,type CatalogItem,type Priority,type SessionUser,type TicketAction,type TicketActionInput,type TicketView } from '@itsm/contracts';
 import { api,errorText,ApiError } from '../api';
 import { createRequestKey } from '../request-key';
 import { actions as ticketActions,priorityActions,continuityActions,triageActions,duration,formatDate,statuses,waitingReasons } from '../labels';
@@ -9,14 +9,13 @@ import ContentBoundary from './ContentBoundary.vue';
 import TicketAttachments from './TicketAttachments.vue';
 import PriorityPanel from './PriorityPanel.vue';
 const props=defineProps<{id:string;user:SessionUser}>();
-const actions:Record<string,string>={...ticketActions,...priorityActions,...continuityActions,...triageActions,PRIORITY_CHANGED:'优先级已调整',PRIORITY_SUGGESTED:'提交分级建议'};
+const actions:Record<string,string>={...ticketActions,...priorityActions,...continuityActions,...triageActions,RETURN_TO_POOL:'已退回工单池',PRIORITY_CHANGED:'优先级已调整',PRIORITY_SUGGESTED:'提交分级建议'};
 const emit=defineEmits<{back:[];changed:[]}>();
-const ticket=ref<TicketView>(),loading=ref(false),busy=ref(false),error=ref(''),action=ref<TicketAction>(),comment=ref(''),reason=ref(''),dueAt=ref(''),vendorReference=ref(''),vendorOwner=ref(''),category=ref(''),evidence=ref(''),target=ref('');
+const ticket=ref<TicketView>(),loading=ref(false),busy=ref(false),error=ref(''),action=ref<TicketAction>(),comment=ref(''),reason=ref(''),dueAt=ref(''),category=ref(''),evidence=ref(''),target=ref('');
 const groups=ref<{id:string;name:string}[]>([]),key=ref(createRequestKey());
 const members=ref<{id:string;name:string}[]>([]),targetPerson=ref(''),membersLoading=ref(false);
 const continuationId=ref('');
 const waitingReason=ref<WaitReason|''>('');
-const waitingOptions=computed(()=>action.value==='REQUEST_INFO'?USER_WAIT_REASONS:VENDOR_WAIT_REASONS);
 const contentSafe=ref(false);
 const catalog=ref<CatalogItem[]>([]),correcting=ref(false),classificationCode=ref(''),classificationReason=ref(''),classificationFields=ref<Record<string,string>>({}),classificationSafe=ref(false),classificationKey=ref(createRequestKey());
 const classificationTarget=ref(''),classificationCandidates=ref<{id:string;name:string}[]>([]),classificationChecking=ref(false),classificationCrossGroup=ref<boolean|null>(null);
@@ -37,7 +36,7 @@ const fieldLabels:Record<string,string>={system:'业务系统',module:'模块 / 
 const approvalLabels:Record<string,string>={QUEUED:'等待发起',CREATING:'正在发起',CREATE_UNCERTAIN:'发起结果待核实',PENDING:'审批中',APPROVED:'审批已通过',REJECTED:'审批未通过',WITHDRAWN:'已撤回',EXPIRED:'已过期',BLOCKED:'受阻待处理'};
 const cancellationLabels={NOT_SENT:'申请已撤销，未发起钉钉审批。',OA_CONFIRMATION_REQUIRED:'申请已撤销，ITSM 不会交付。钉钉审批是否撤回，仍需在钉钉核对。',OA_CREATION_UNCERTAIN:'申请已撤销，ITSM 不会交付。钉钉审批是否发起，仍待核实。',OA_CLOSED:'申请已撤销，钉钉审批已结束。'};
 const fulfillmentLabels:Record<string,string>={READY:'待人工交付',DELIVERED:'已交付',REVOKE_DUE:'待回收',REVOKED:'已回收',BLOCKED:'交付受阻'};
-watch([comment,reason,dueAt,vendorReference,vendorOwner,category,evidence,target,targetPerson,continuationId,waitingReason],()=>{key.value=createRequestKey();contentSafe.value=false;});
+watch([comment,reason,dueAt,category,evidence,target,targetPerson,continuationId,waitingReason],()=>{key.value=createRequestKey();contentSafe.value=false;});
 watch(target,async value=>{
   targetPerson.value='';members.value=[];membersLoading.value=!!value;
   if(!value)return;
@@ -57,14 +56,15 @@ const available=computed<TicketAction[]>(()=>{
   if(active&&ticket.value.pendingAssigneeId===props.user.id)result.push(ticket.value.assignmentKind==='OFFER'?'ACCEPT_OFFER':'ACCEPT_HANDOVER',ticket.value.assignmentKind==='OFFER'?'DECLINE_OFFER':'DECLINE_HANDOVER');
   if(isAgent.value&&active){
     const owner=ticket.value.assigneeId===props.user.id;
-    if(!ticket.value.assigneeId&&!ticket.value.pendingAssigneeId&&ticket.value.canClaim!==false)result.push('ACCEPT');
-    if(owner&&ticket.value.canProcess){if(state==='IN_PROGRESS')result.push('REQUEST_INFO','WAIT_VENDOR');if(state==='WAITING_VENDOR')result.push('RESUME_VENDOR');if(['IN_PROGRESS','WAITING_VENDOR'].includes(state)&&completionReady.value)result.push('RESOLVE');}
-    if(owner){
-      if(ticket.value.pendingAssigneeId)result.push(ticket.value.assignmentKind==='OFFER'?'CANCEL_OFFER':'CANCEL_HANDOVER');
-      else {result.push('REASSIGN');if(ticket.value.canAssignOffer)result.push('ASSIGN_OFFER');}
+    if(owner&&ticket.value.pendingAssigneeId)return result;
+    if(state!=='PENDING_CONFIRMATION'&&!ticket.value.assigneeId&&!ticket.value.pendingAssigneeId&&ticket.value.canClaim!==false)result.push('ACCEPT');
+    if(owner&&state!=='PENDING_CONFIRMATION'){
+      if(ticket.value.canProcess&&state==='IN_PROGRESS')result.push('REQUEST_INFO');
+      result.push('REASSIGN');
+      if(ticket.value.canProcess&&['IN_PROGRESS','WAITING_VENDOR'].includes(state)&&completionReady.value)result.push('RESOLVE');
     }
     const current=ticket.value.continuations?.filter(item=>item.current)??[];
-    if(ticket.value.assigneeId&&(owner||ticket.value.canManageContinuity)&&!current.some(item=>item.status==='PENDING'||item.effective))result.push('CONTINUATION_PROPOSE');
+    if(ticket.value.ownerContinuityRequired&&(owner||ticket.value.canManageContinuity)&&!current.some(item=>item.status==='PENDING'||item.effective))result.push('CONTINUATION_PROPOSE');
     if(ticket.value.canManageContinuity){
       if(ticket.value.assigneeId)result.push('FORCE_TAKEOVER');
       if(ticket.value.assigneeId&&!owner&&!ticket.value.pendingAssigneeId)result.push('INITIATE_HANDOVER');
@@ -72,20 +72,26 @@ const available=computed<TicketAction[]>(()=>{
       if(current.some(item=>item.effective))result.push('CONTINUATION_REVOKE');
     }
   }
-  if(active&&!ticket.value.assigneeId&&(state==='QUEUED'||ticket.value.serviceType==='REQ'&&state==='IN_PROGRESS')&&ticket.value.canDispatchQueued){
+  if(active&&!ticket.value.assigneeId&&state!=='PENDING_CONFIRMATION'&&ticket.value.canDispatchQueued){
     if(ticket.value.pendingAssigneeId)result.push(ticket.value.assignmentKind==='OFFER'?'CANCEL_OFFER':'CANCEL_HANDOVER');
     else {result.push('REASSIGN');if(ticket.value.canAssignOffer)result.push('ASSIGN_OFFER');}
   }
-  return result;
+  return ticket.value.requestDeliveryHoldsAssignment
+    ? result.filter(item=>!['REASSIGN','INITIATE_HANDOVER','FORCE_TAKEOVER','ASSIGN_OFFER','ACCEPT_HANDOVER','ACCEPT_OFFER'].includes(item))
+    : result;
 });
-const commands=computed<Record<string,string>>(()=>({ACCEPT:'接单并回复',REQUEST_INFO:'请求补充',ADD_INFO:'补充信息',WAIT_VENDOR:'等待厂商',RESUME_VENDOR:'恢复处理',RESOLVE:'提交解决方案',CONFIRM:'确认已解决',REOPEN:'仍未解决',CANCEL:'撤销报障',REASSIGN:'发起交接',INITIATE_HANDOVER:'主管发起交接',CONTINUATION_PROPOSE:'申请限期处理',CONTINUATION_APPROVE:'批准限期处理',CONTINUATION_REJECT:'拒绝限期处理',CONTINUATION_REVOKE:'立即撤销授权',ACCEPT_HANDOVER:'确认接收',DECLINE_HANDOVER:'退回交接',CANCEL_HANDOVER:'撤回交接',ASSIGN_OFFER:'指定候选人',ACCEPT_OFFER:'确认接单并回复',DECLINE_OFFER:'拒绝接单',CANCEL_OFFER:'撤回派单',
-  FORCE_TAKEOVER:'主管紧急接管',...(ticket.value?.serviceType==='REQ'?{RESOLVE:'提交交付完成',CONFIRM:'确认已交付',REOPEN:'交付仍有问题',CANCEL:'撤销申请'}:{})}));
+const operationalActions=new Set(['INITIATE_HANDOVER','FORCE_TAKEOVER','CONTINUATION_PROPOSE','CONTINUATION_APPROVE','CONTINUATION_REJECT','CONTINUATION_REVOKE','ASSIGN_OFFER','CANCEL_OFFER','CANCEL_HANDOVER']);
+const regularActions=computed(()=>available.value.filter(value=>!operationalActions.has(value)));
+const managementActions=computed(()=>available.value.filter(value=>operationalActions.has(value)));
+const canReturnToPool=computed(()=>ticket.value?.assigneeId===props.user.id&&available.value.includes('REASSIGN'));
+const commands=computed<Record<string,string>>(()=>({ACCEPT:'接单并回复',REQUEST_INFO:'请求补充',ADD_INFO:'补充信息',RESOLVE:'完成结案',CONFIRM:'确认已解决',REOPEN:'仍未解决',CANCEL:'撤销报障',REASSIGN:'发起交接',RETURN_TO_POOL:'退回工单池',INITIATE_HANDOVER:'主管发起交接',CONTINUATION_PROPOSE:'申请限期处理',CONTINUATION_APPROVE:'批准限期处理',CONTINUATION_REJECT:'不批准限期处理',CONTINUATION_REVOKE:'立即撤销授权',ACCEPT_HANDOVER:'确认接收',DECLINE_HANDOVER:'退回工单池',CANCEL_HANDOVER:'撤回交接',ASSIGN_OFFER:'指派负责人',ACCEPT_OFFER:'确认接单并回复',DECLINE_OFFER:'退回工单池',CANCEL_OFFER:'撤回派单',
+  FORCE_TAKEOVER:'主管紧急接管',...(ticket.value?.serviceType==='REQ'?{CONFIRM:'确认已交付',REOPEN:'交付仍有问题',CANCEL:'撤销申请'}:{})}));
 const resolutionCategories=computed(()=>ticket.value?.serviceType==='REQ'?['权限开通','资源交付','服务配置']:['配置调整','故障恢复','操作指导','厂商修复']);
 const continuationLabels:Record<string,string>={PENDING:'待独立复核',APPROVED:'已批准',REJECTED:'已拒绝',REVOKED:'已撤销'};
 const selectableContinuations=computed(()=>ticket.value?.continuations?.filter(item=>item.current&&
   (action.value==='CONTINUATION_REVOKE'?item.effective:item.status==='PENDING'&&item.proposedBy!==props.user.id&&item.employeeId!==props.user.id))??[]);
 async function load(){loading.value=true;error.value='';try{ticket.value=await api<TicketView>(`/tickets/${props.id}`);catalog.value=(await api<{items:CatalogItem[]}>('/catalog')).items;if(props.user.groups.length||props.user.canManageRouting||props.user.canCoordinate)groups.value=(await api<{items:{id:string;name:string}[]}>('/support-groups')).items;}catch(e){error.value=errorText(e);}finally{loading.value=false;}}
-function choose(value:TicketAction){correcting.value=false;action.value=value;comment.value='';reason.value='';dueAt.value='';waitingReason.value='';vendorReference.value='';vendorOwner.value='';category.value='';evidence.value='';target.value=['ASSIGN_OFFER','FORCE_TAKEOVER'].includes(value)?ticket.value?.ownerGroupId??'':'';targetPerson.value='';continuationId.value=selectableContinuations.value[0]?.id??'';contentSafe.value=false;key.value=createRequestKey();error.value='';}
+function choose(value:TicketAction){correcting.value=false;action.value=value;comment.value='';reason.value='';dueAt.value='';waitingReason.value='';category.value='';evidence.value='';target.value=['ASSIGN_OFFER','FORCE_TAKEOVER'].includes(value)?ticket.value?.ownerGroupId??'':'';targetPerson.value='';continuationId.value=selectableContinuations.value[0]?.id??'';contentSafe.value=false;key.value=createRequestKey();error.value='';}
 async function checkClassificationTarget(){
   if(!classificationService.value||classificationChecking.value)return;
   const sequence=++classificationLookup;
@@ -110,8 +116,7 @@ async function submit(){
   const body:TicketActionInput={contentClass:'GENERAL',action:action.value,expectedVersion:ticket.value.version};
   if(comment.value)body.comment=comment.value;if(reason.value)body.reason=reason.value;
   if(dueAt.value)body.dueAt=new Date(dueAt.value).toISOString();
-  if(waitingReason.value&&['REQUEST_INFO','WAIT_VENDOR'].includes(action.value))body.waitingReason=waitingReason.value;
-  if(vendorReference.value)body.vendorReference=vendorReference.value;if(vendorOwner.value)body.vendorOwner=vendorOwner.value;
+  if(waitingReason.value&&action.value==='REQUEST_INFO')body.waitingReason=waitingReason.value;
   if(category.value)body.resolutionCategory=category.value;if(evidence.value)body.evidence=evidence.value;if(target.value&&['REASSIGN','INITIATE_HANDOVER','FORCE_TAKEOVER'].includes(action.value))body.targetGroupId=target.value;if(targetPerson.value)body.targetAssigneeId=targetPerson.value;
   if(continuationId.value&&action.value.startsWith('CONTINUATION_')&&action.value!=='CONTINUATION_PROPOSE')body.continuationId=continuationId.value;
   try{await api(`/tickets/${props.id}/actions`,{method:'POST',body,key:key.value});action.value=undefined;if(coordinatorOnly.value&&['ASSIGN_OFFER','REASSIGN'].includes(body.action)){emit('back');return;}await load();emit('changed');}
@@ -137,7 +142,7 @@ onMounted(load);
 </script>
 <template>
   <section class="detail-page"><button class="text-button" @click="emit('back')"><ArrowLeft :size="17"/> 返回工单列表</button><div v-if="loading&&!ticket" class="empty-state"><LoaderCircle class="spin"/> 正在加载</div><p v-if="error" class="error-banner" role="alert">{{error}}</p>
-    <template v-if="ticket"><div class="page-title"><div><p class="eyebrow">{{ticket.number}}</p><h1>{{ticket.subject}}</h1></div><button class="icon-button" title="刷新" aria-label="刷新工单" :disabled="loading" @click="load"><RefreshCw :size="18" :class="{spin:loading}"/></button></div><div class="ticket-meta"><span class="status" :data-status="ticket.status">{{statuses[ticket.status]}}</span><span class="priority" :data-priority="ticket.priority">{{ticket.priority}}</span><span>{{formatDate(ticket.createdAt)}}</span><span>责任组：{{ticket.ownerGroupName??groups.find(g=>g.id===ticket?.ownerGroupId)?.name??ticket.ownerGroupId}}</span><span>当前处理人：{{ticket.assigneeName??ticket.assigneeId??'尚未接单'}}</span><span v-if="ticket.pendingAssigneeId" class="amber-text">{{ticket.assignmentKind==='OFFER'?'已分派责任人':'待交接人'}}：{{ticket.pendingAssigneeName??ticket.pendingAssigneeId}}（待接单）<template v-if="ticket.assignmentDueAt"> · 截止 {{formatDate(ticket.assignmentDueAt)}}</template></span></div>
+    <template v-if="ticket"><div class="page-title"><div><p class="eyebrow">{{ticket.number}}</p><h1>{{ticket.subject}}</h1></div><button class="icon-button" title="刷新" aria-label="刷新工单" :disabled="loading" @click="load"><RefreshCw :size="18" :class="{spin:loading}"/></button></div><div class="ticket-meta"><span class="status" :data-status="ticket.status">{{statuses[ticket.status]}}</span><span class="priority" :data-priority="ticket.priority">{{ticket.priority}}</span><span>{{formatDate(ticket.createdAt)}}</span><span>责任组：{{ticket.ownerGroupName??groups.find(g=>g.id===ticket?.ownerGroupId)?.name??ticket.ownerGroupId}}</span><span>当前处理人：{{ticket.assigneeName??ticket.assigneeId??'尚未接单'}}</span><span v-if="ticket.pendingAssigneeId" class="amber-text">{{ticket.assignmentKind==='OFFER'?'已指派负责人':'待交接人'}}：{{ticket.pendingAssigneeName??ticket.pendingAssigneeId}}（待接单）<template v-if="ticket.assignmentDueAt"> · 截止 {{formatDate(ticket.assignmentDueAt)}}</template></span></div>
       <p v-if="ticket.triage" class="amber-text" role="status">待分派负责人：{{ticket.triage.coordinatorName??'等待管理员接管'}}<template v-if="ticket.triage.dueAt"> · 分派截止 {{formatDate(ticket.triage.dueAt)}}</template></p>
       <p v-if="ticket.site" class="muted">归属厂区：{{ticket.site.name}} · 配置版本 {{ticket.site.configVersion}}</p>
       <p v-for="cycle in (ticket.sla??[]).filter(s=>s.template)" :key="`template-${cycle.cycle}`" class="muted">第 {{cycle.cycle}} 轮 SLA 模板：{{cycle.template?.name}} · 配置版本 {{cycle.template?.configVersion}}</p>
@@ -193,7 +198,7 @@ onMounted(load);
       <section v-if="ticket.waiting" class="detail-section" aria-label="等待跟进"><h2>等待跟进</h2><p>{{waitingReasons[ticket.waiting.reason]}}</p><p v-if="ticket.waiting.since">开始时间：{{formatDate(ticket.waiting.since,true)}}</p><p v-if="ticket.waiting.dueAt" :class="{'danger-text':ticket.waiting.followUpOverdue}">跟进期限：{{formatDate(ticket.waiting.dueAt,true)}}<strong v-if="ticket.waiting.followUpOverdue"> · 已到期</strong></p><p v-else class="muted">历史跟进期限未记录</p></section>
       <div class="detail-grid"><div><section class="detail-section"><h2>{{ticket.serviceType==='REQ'?'申请详情':'报障详情'}}</h2><p class="multiline">{{ticket.description}}</p><dl v-if="Object.keys(ticket.fields).length" class="fact-list"><template v-for="(value,name) in ticket.fields" :key="name"><dt>{{fieldLabels[String(name)]??name}}</dt><dd>{{value}}</dd></template></dl></section>
         <TicketAttachments :key="ticket.id" :ticket-id="ticket.id" :version="ticket.version"/>
-        <section class="detail-section"><div class="section-heading"><h2>处理记录</h2><span class="muted">{{ticket.events?.length??0}} 条</span></div><ol class="timeline"><li v-for="(event,index) in ticket.events??[]" :key="index"><span class="timeline-dot"></span><div class="event-title"><strong>{{actions[event.action]??event.action}}</strong><time>{{formatDate(event.createdAt)}}</time></div><p v-if="event.actorId" class="muted">{{event.actorName??event.actorId}}</p><p v-if="event.detail.oldPriority" class="muted">{{event.detail.oldPriority}} → {{event.detail.priority}}</p><p v-if="event.detail.comment" class="multiline">{{event.detail.comment}}</p><p v-if="event.detail.reason" class="multiline">{{event.detail.reason}}</p><p v-if="event.detail.vendorReference" class="muted">厂商单号：{{event.detail.vendorReference}}</p><p v-if="event.detail.targetGroupId" class="muted">{{event.detail.oldGroupId}} → {{event.detail.targetGroupId}}</p></li></ol></section>
+        <section class="detail-section"><div class="section-heading"><h2>处理记录</h2><span class="muted">{{ticket.events?.length??0}} 条</span></div><ol class="timeline"><li v-for="(event,index) in ticket.events??[]" :key="index"><span class="timeline-dot"></span><div class="event-title"><strong>{{actions[event.action]??event.action}}</strong><time>{{formatDate(event.createdAt)}}</time></div><p v-if="event.action==='ASSIGN_OFFER'&&event.targetName" class="muted">{{event.targetName}}</p><p v-else-if="event.actorName||event.actorId" class="muted">{{event.actorName??event.actorId}}</p><p v-if="event.detail.oldPriority" class="muted">{{event.detail.oldPriority}} → {{event.detail.priority}}</p><p v-if="event.detail.comment" class="multiline">{{event.detail.comment}}</p><p v-if="event.detail.reason" class="multiline">{{event.detail.reason}}</p><p v-if="event.detail.vendorReference" class="muted">厂商单号：{{event.detail.vendorReference}}</p><p v-if="event.detail.targetGroupId" class="muted">{{event.detail.oldGroupId}} → {{event.detail.targetGroupId}}</p></li></ol></section>
       </div><aside><section v-if="ticket.canFeedback||ticket.feedback" class="detail-section" aria-label="服务评价"><h2>服务评价</h2>
           <template v-if="ticket.feedback"><p>{{ticket.feedback.rating}} / 5 · {{formatDate(ticket.feedback.createdAt)}}</p><p v-if="ticket.feedback.comment" class="multiline">{{ticket.feedback.comment}}</p></template>
           <form v-else class="action-form" @submit.prevent="submitFeedback">
@@ -202,11 +207,19 @@ onMounted(load);
             <ContentBoundary v-model="feedbackSafe"/><div class="form-footer"><button type="submit" class="primary" :disabled="busy||!feedbackSafe||!feedbackRating"><Check :size="16"/>提交评价</button></div>
           </form></section>
         <section class="detail-section sla-section"><h2><Clock3 :size="17"/> 服务时效</h2><div v-for="sla in ticket.sla??[]" :key="sla.cycle" class="sla-cycle"><div class="section-heading"><strong>第 {{sla.cycle}} 轮 · 原始 {{sla.priority}}</strong><span :class="sla.breached?'danger-text':'muted'">{{sla.breached?'已超时':sla.completed?'已停止':sla.paused?(sla.pauseReason==='APPROVAL'?'等待审批，交付计时暂停':'等待补充，解决计时暂停'):'计时中'}}</span></div><p>首次响应 <strong>{{duration(sla.responseMinutes)}}</strong> / {{duration(sla.responseTarget)}}</p><p>{{ticket.serviceType==='REQ'?'交付耗时':'解决耗时'}} <strong>{{duration(sla.resolutionMinutes)}}</strong> / {{duration(sla.resolutionTarget)}}</p><div v-for="o in sla.obligations??[]" :key="o.id"><strong :class="{'danger-text':o.breached}">升级 {{o.priority}} · {{o.breached?'已超时':'时限保留'}}</strong><p>响应 {{duration(o.responseMinutes)}} / {{duration(o.responseTarget)}}</p><p>解决 / 交付 {{duration(o.resolutionMinutes)}} / {{duration(o.resolutionTarget)}}</p></div><p v-if="!sla.responded&&!sla.completed" class="muted">等待人工回复送达</p></div><p v-if="!ticket.sla?.length" class="muted">此工单暂无 SLA 周期。</p><p class="caption">当前使用试点服务日历</p></section>
-        <section v-if="available.length" class="detail-section"><h2>处理操作</h2><div class="action-list"><button v-for="value in available" :key="value" class="secondary" :class="{selected:action===value}" @click="choose(value)">{{commands[value]}}</button></div>
-          <form v-if="action" class="action-form" @submit.prevent="submit">
+        <section v-if="available.length" class="detail-section">
+          <template v-if="regularActions.length"><h2>处理操作</h2><div class="action-list"><button v-for="value in regularActions" :key="value" class="secondary" :class="{selected:action===value}" @click="choose(value)">{{commands[value]}}</button></div></template>
+          <details v-if="managementActions.length" :open="!!action&&managementActions.includes(action)"><summary>调度与授权</summary><div class="action-list"><button v-for="value in managementActions" :key="value" class="secondary" :class="{selected:action===value}" @click="choose(value)">{{commands[value]}}</button></div></details>
+          <form v-if="action&&(available.includes(action)||action==='RETURN_TO_POOL'&&canReturnToPool)" class="action-form" @submit.prevent="submit">
             <p v-if="action==='CANCEL'&&ticket.serviceType==='REQ'">撤销后将停止交付。已发起的钉钉审批不会自动撤回。</p>
-            <label v-if="['ACCEPT','ACCEPT_HANDOVER','ACCEPT_OFFER','REQUEST_INFO','ADD_INFO','WAIT_VENDOR','RESUME_VENDOR','RESOLVE'].includes(action)">{{action==='RESOLVE'?(ticket.serviceType==='REQ'?'交付说明':'解决说明'):action==='REQUEST_INFO'?'需要补充的内容':action==='RESUME_VENDOR'?'继续处理说明':'回复内容'}}<textarea v-model="comment" required maxlength="2000" rows="3"/></label>
-            <label v-if="action.startsWith('CONTINUATION_')||['REOPEN','REASSIGN','INITIATE_HANDOVER','FORCE_TAKEOVER','ASSIGN_OFFER','DECLINE_HANDOVER','CANCEL_HANDOVER','DECLINE_OFFER','CANCEL_OFFER'].includes(action)">原因<textarea v-model="reason" required maxlength="2000" rows="3"/></label>
+            <p v-if="action==='RESOLVE'" class="muted">完成后进入待用户确认。</p>
+            <div v-if="canReturnToPool&&['REASSIGN','RETURN_TO_POOL'].includes(action)" class="action-list" aria-label="交接方式">
+              <button type="button" class="secondary" :aria-pressed="action==='REASSIGN'" :disabled="busy" @click="choose('REASSIGN')">指定接收人</button>
+              <button type="button" class="secondary" :aria-pressed="action==='RETURN_TO_POOL'" :disabled="busy" @click="choose('RETURN_TO_POOL')">退回工单池</button>
+            </div>
+            <p v-if="['DECLINE_OFFER','DECLINE_HANDOVER','RETURN_TO_POOL'].includes(action)" class="muted">退回后将重新分派，服务时效继续按原工单计算。</p>
+            <label v-if="['ACCEPT','ACCEPT_HANDOVER','ACCEPT_OFFER','REQUEST_INFO','ADD_INFO','RESOLVE'].includes(action)">{{action==='RESOLVE'?(ticket.serviceType==='REQ'?'交付说明':'解决说明'):action==='REQUEST_INFO'?'需要补充的内容':'回复内容'}}<textarea v-model="comment" required maxlength="2000" rows="3"/></label>
+            <label v-if="action.startsWith('CONTINUATION_')||['REOPEN','REASSIGN','RETURN_TO_POOL','INITIATE_HANDOVER','FORCE_TAKEOVER','ASSIGN_OFFER','DECLINE_HANDOVER','CANCEL_HANDOVER','DECLINE_OFFER','CANCEL_OFFER'].includes(action)">原因<textarea v-model="reason" required maxlength="2000" rows="3"/></label>
             <label v-if="action.startsWith('CONTINUATION_')&&action!=='CONTINUATION_PROPOSE'">授权记录<select v-model="continuationId" required><option value="">请选择</option><option v-for="item in selectableContinuations" :key="item.id" :value="item.id">{{formatDate(item.expiresAt)}} · {{item.employeeId}}</option></select></label>
             <label v-if="action==='CONTINUATION_PROPOSE'">处理授权截止时间<input v-model="dueAt" required type="datetime-local"/></label>
             <template v-if="['REASSIGN','INITIATE_HANDOVER','FORCE_TAKEOVER','ASSIGN_OFFER'].includes(action)">
@@ -214,8 +227,7 @@ onMounted(load);
               <p v-if="action==='FORCE_TAKEOVER'" class="amber-text">立即变更处理人，请填写紧急接管原因。</p>
               <label>接收人<select v-model="targetPerson" required :disabled="!target||membersLoading"><option value="">{{membersLoading?'正在加载':members.length?'请选择':'暂无可选人员'}}</option><option v-for="person in members" :key="person.id" :value="person.id">{{person.name}}</option></select></label>
             </template>
-            <template v-if="['REQUEST_INFO','WAIT_VENDOR'].includes(action)"><label>等待原因<select v-model="waitingReason" required><option value="">请选择</option><option v-for="code in waitingOptions" :key="code" :value="code">{{waitingReasons[code]}}</option></select></label><label>{{action==='REQUEST_INFO'?'补充截止时间':'下次跟进时间'}}<input v-model="dueAt" required type="datetime-local"/></label></template>
-            <template v-if="action==='WAIT_VENDOR'"><label>厂商工单号<input v-model="vendorReference" required maxlength="200"/></label><label>跟进负责人<input v-model="vendorOwner" required maxlength="200"/></label></template>
+            <template v-if="action==='REQUEST_INFO'"><label>等待原因<select v-model="waitingReason" required><option value="">请选择</option><option v-for="code in USER_WAIT_REASONS" :key="code" :value="code">{{waitingReasons[code]}}</option></select></label><label>补充截止时间<input v-model="dueAt" required type="datetime-local"/></label></template>
             <template v-if="action==='RESOLVE'"><label>{{ticket.serviceType==='REQ'?'交付分类':'解决分类'}}<select v-model="category" required><option value="">请选择</option><option v-for="item in resolutionCategories" :key="item">{{item}}</option></select></label><label>验证依据<textarea v-model="evidence" required maxlength="2000" rows="2"/></label></template>
             <ContentBoundary v-model="contentSafe"/><div class="form-footer"><button type="button" class="text-button" :disabled="busy" @click="action=undefined">取消</button><button type="submit" class="primary" :disabled="busy||membersLoading||(['REASSIGN','INITIATE_HANDOVER','FORCE_TAKEOVER','ASSIGN_OFFER'].includes(action)&&!targetPerson)"><LoaderCircle v-if="busy" :size="16" class="spin"/><Check v-else :size="16"/>{{commands[action]}}</button></div>
           </form></section>

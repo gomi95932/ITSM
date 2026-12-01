@@ -3,6 +3,17 @@ import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
 import { AttachmentsService } from './attachments.service.js';
+import { attachmentConfiguration } from './attachment-policy.js';
+
+@Controller('attachment-config')
+export class AttachmentConfigurationController {
+  constructor(private readonly auth:AuthService){}
+  @Get() async availability(@Headers() h:Record<string,string|undefined>) {
+    await this.auth.identity({devUser:h['x-dev-user'],cookie:h.cookie});
+    const config=attachmentConfiguration(process.env);
+    return {configured:!!config,maxBytes:config?.maxBytes??0};
+  }
+}
 
 @Controller('tickets/:ticketId/attachments')
 export class AttachmentsController {

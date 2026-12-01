@@ -27,10 +27,12 @@ export function notificationLink(publicUrl: string, ticket: {
       ? `${ticket.action === 'P1_REVIEW_OVERDUE' ? '主管确认逾期，请立即跟进。' : '请立即响应，主管确认中。'}工单 ${ticket.number}`
       : routingAlert ? `工单 ${ticket.number} 需要调度介入，请查看路由告警并安排人员接管。`
       : ticket.action === 'ASSIGN_OFFER' ? `工单 ${ticket.number} 待您确认接收，请在截止时间前处理。`
+      : ['DECLINE_HANDOVER','DECLINE_OFFER','RETURN_TO_POOL'].includes(ticket.action) ? `工单 ${ticket.number} 已退回工单池，请查看最新分派进度。`
       : ticket.action === 'ASSIGNMENT_EXPIRED' ? `工单 ${ticket.number} 候选接收已超时，请调度员跟进。`
       : ticket.action === 'FORCE_TAKEOVER' ? `工单 ${ticket.number} 已由主管紧急调整负责人，请查看交接记录。`
       : ticket.action === 'REQUEST_APPROVED' ? `工单 ${ticket.number} 审批已通过，等待工程师接单交付。`
       : ticket.action === 'REQUEST_REJECTED' ? `工单 ${ticket.number} 审批未通过，请查看申请记录。`
+      : ticket.action === 'RESOLVE' ? `工单 ${ticket.number} 已完成处理，请申请人核对处理结果并确认。`
       : ticket.action === 'RESUME_VENDOR' ? `工单 ${ticket.number} 已恢复处理，请查看最新进度。`
       : ticket.action === 'PRIORITY_CHANGED' ? `工单 ${ticket.number} 优先级已调整，请查看分级依据及处理时限。`
       : ticket.action === 'PRIORITY_SUGGESTED' ? `工单 ${ticket.number} 有新的调级建议，请服务台复核。`

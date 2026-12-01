@@ -86,16 +86,18 @@ export async function recoverOwnership(db:Pool,record:RecordOwnership) {
     const moved = group !== row.owner_group_id;
     if (!moved && available && ownerQualified) await client.query("UPDATE ticket_routing_alerts SET resolved_at=now() WHERE ticket_id=$1 AND resolved_at IS NULL AND reason<>'AUTO_DISPATCH_EXHAUSTED'",[row.id]);
     if (!moved && ownerValid && targetValid) return;
+    const failedHandover=row.assignment_kind==='HANDOVER'&&!targetValid;
     const updated = await client.query(`UPDATE tickets SET owner_group_id=$2,assignee_id=$3,pending_group_id=NULL,pending_assignee_id=NULL,
       assignment_kind=NULL,assignment_state=CASE WHEN pending_assignee_id IS NOT NULL THEN 'INVALIDATED' ELSE assignment_state END,
       assignment_due_at=NULL,assignment_offered_at=NULL,assignment_policy_version_id=NULL,pending_classification=NULL,
-      version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,group,moved ? null : ownerValid ? row.assignee_id : null]);
+      version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[row.id,group,moved||!ownerValid||failedHandover ? null : row.assignee_id]);
     await record(client,updated.rows[0],'OWNERSHIP_RECOVERED',{
       reason:moved ? 'OWNER_GROUP_UNAVAILABLE' : ownerValid ? 'HANDOVER_TARGET_UNAVAILABLE' : 'ASSIGNEE_UNAVAILABLE',
       targetServiceCode:row.pending_classification?.serviceCode,
       oldOwnerGroupId:row.owner_group_id,oldAssigneeId:row.assignee_id,oldPendingAssigneeId:row.pending_assignee_id,
     },row.status,row.status,row);
     if (moved) await client.query('UPDATE ticket_routing_alerts SET resolved_at=now() WHERE ticket_id=$1 AND resolved_at IS NULL',[row.id]);
+    if(failedHandover)await ensureTriage(client,row.id,'HANDOVER_TARGET_UNAVAILABLE');
   });
   await transaction(async client=>{
     await client.query(`UPDATE ticket_routing_alerts a SET resolved_at=now() FROM tickets t

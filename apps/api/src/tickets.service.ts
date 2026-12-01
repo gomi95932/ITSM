@@ -10,7 +10,7 @@ import type { OperationsConfig } from '@itsm/contracts';
 import { IntakePolicyService } from './intake-policy.service.js';
 import { ownershipDenial } from './ticket-ownership.js';
 import { canDispatch, canManageContinuity, canAdministerTickets, platformAdminSql, ROLE_AUTHORIZATION_LOCK } from './role-policy.js';
-import { blockRequestApprovalOnCancellation, enqueueRequestApproval,initializeAutomaticDispatch,automaticDispatchAction } from '@itsm/workflow';
+import { blockRequestApprovalOnCancellation, enqueueRequestApproval,initializeAutomaticDispatch,automaticDispatchAction,ensureTriage } from '@itsm/workflow';
 import { requestIntakePolicy } from './request-intake-policy.js';
 import { ticketWaiting, type WaitingRow } from './ticket-waiting.js';
 import { evaluatePriority,prioritySlaMeasurements,type SlaClock,type PriorityPolicy,type Impact,type Urgency } from '@itsm/contracts';
@@ -56,7 +56,15 @@ const names = `(SELECT display_name FROM employees WHERE id=t.assignee_id) AS as
     'reason',r.reason,'dueAt',r.due_at,'policyVersion',r.policy_version) FROM ticket_triage_responsibilities r
     LEFT JOIN employees e ON e.id=r.coordinator_id WHERE r.ticket_id=t.id AND r.stage<>'COMPLETED'
     AND t.assignee_id IS NULL AND t.pending_assignee_id IS NULL
-    AND (t.status='QUEUED' OR (t.service_type='REQ' AND t.status='IN_PROGRESS'))) AS triage`;
+    AND t.status IN ('QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR')) AS triage`;
+const historicalAccess=(actor:string)=>`EXISTS(SELECT 1 FROM ticket_responsibility_history h
+  JOIN group_memberships m ON m.group_id=h.owner_group_id AND m.employee_id=${actor}
+  WHERE h.ticket_id=t.id AND h.assignee_id=${actor}
+    AND staff_site_access(t.service_routing_snapshot,${actor},h.owner_group_id))
+  OR EXISTS(SELECT 1 FROM ticket_events v JOIN group_memberships m
+    ON m.group_id=v.detail->>'targetGroupId' AND m.employee_id=${actor}
+    WHERE v.ticket_id=t.id AND v.actor_id=${actor} AND v.action IN ('DECLINE_OFFER','DECLINE_HANDOVER')
+    AND staff_site_access(t.service_routing_snapshot,${actor},m.group_id))`;
 const workAccess = `(ticket_triage_access(t.id,$1) OR owner_group_id IN (SELECT group_id FROM group_memberships WHERE employee_id=$1)
   OR owner_group_id IN (SELECT group_id FROM priority_reviewers WHERE employee_id=$1)
   OR (pending_assignee_id=$1 AND pending_group_id IN (SELECT group_id FROM group_memberships WHERE employee_id=$1)))`;
@@ -67,14 +75,15 @@ const delegatedAccess=(actor:string)=>`EXISTS(SELECT 1 FROM ticket_delegations d
 
 const activeWork = `t.status NOT IN ('CLOSED','CANCELLED','REJECTED')`;
 const ownerMembership = `t.owner_group_id IN (SELECT group_id FROM group_memberships WHERE employee_id=$1)`;
-// These predicates only narrow workAccess; pending handovers retain the current owner's responsibility.
+const poolStatuses=['QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR'];
 const workQueueConditions: Record<WorkQueue, string> = {
   all: 'true',
   assigned: `${activeWork} AND t.assignee_id=$1 AND ${ownerMembership}`,
   incoming: `${activeWork} AND t.pending_assignee_id=$1 AND t.pending_group_id IN
     (SELECT group_id FROM group_memberships WHERE employee_id=$1)`,
   outgoing: `${activeWork} AND t.assignee_id=$1 AND t.pending_assignee_id IS NOT NULL AND ${ownerMembership}`,
-  unassigned: `${activeWork} AND t.assignee_id IS NULL AND t.pending_assignee_id IS NULL AND ${ownerMembership}`,
+  unassigned: `t.status IN ('QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR') AND t.assignee_id IS NULL
+    AND t.pending_assignee_id IS NULL AND (${ownerMembership} OR ${platformAdminSql('$1')})`,
   triage: `ticket_triage_access(t.id,$1)`,
   handled: `EXISTS (SELECT 1 FROM ticket_events e WHERE e.ticket_id=t.id AND e.actor_id=$1
     AND e.action IN ('ACCEPT','ACCEPT_OFFER','ACCEPT_HANDOVER','REQUEST_INFO','WAIT_VENDOR','RESUME_VENDOR','RESOLVE'))`,
@@ -326,7 +335,7 @@ export class TicketsService {
 
   private async accessible(client: PoolClient, actor: Identity, id: string, lock = false): Promise<TicketRow> {
     if (!uuid.test(id)) throw new NotFoundException();
-    const result = await client.query<TicketRow>(`SELECT t.*,clock_timestamp() AS waiting_clock,${names} FROM tickets t WHERE id=$1 AND (${platformAdminSql('$2')} OR ticket_triage_access(t.id,$2) OR (ticket_site_access(t.id,$2) AND (requester_id=$2 OR owner_group_id IN
+    const result = await client.query<TicketRow>(`SELECT t.*,clock_timestamp() AS waiting_clock,${names} FROM tickets t WHERE id=$1 AND (${platformAdminSql('$2')} OR ticket_triage_access(t.id,$2) OR ${historicalAccess('$2')} OR (ticket_site_access(t.id,$2) AND (requester_id=$2 OR owner_group_id IN
       (SELECT group_id FROM group_memberships WHERE employee_id=$2) OR (pending_assignee_id=$2 AND pending_group_id IN
       (SELECT group_id FROM group_memberships WHERE employee_id=$2)) OR owner_group_id IN
       (SELECT group_id FROM priority_reviewers WHERE employee_id=$2) OR ${delegatedAccess('$2')}))) ${lock ? 'FOR UPDATE OF t' : ''}`,
@@ -335,13 +344,40 @@ export class TicketsService {
     return result.rows[0];
   }
 
+  private async previouslyReleased(client:PoolClient,ticket:TicketRow,employee:string):Promise<boolean> {
+    if(ticket.assignee_id===employee||ticket.pending_assignee_id===employee)return false;
+    const result=await client.query<{released:boolean}>(`SELECT action NOT IN ('ACCEPT','ACCEPT_OFFER','ACCEPT_HANDOVER','FORCE_TAKEOVER') AS released
+      FROM ticket_events WHERE ticket_id=$1 AND (
+      (actor_id=$2 AND action IN ('DECLINE_OFFER','DECLINE_HANDOVER','RETURN_TO_POOL'))
+      OR ((action IN ('REASSIGN','INITIATE_HANDOVER','DECLINE_HANDOVER','ASSIGNMENT_EXPIRED')
+        OR (action='OWNERSHIP_RECOVERED' AND detail->>'reason'='HANDOVER_TARGET_UNAVAILABLE'))
+        AND detail->>'oldAssigneeId'=$2)
+      OR (actor_id=$2 AND action IN ('ACCEPT','ACCEPT_OFFER','ACCEPT_HANDOVER'))
+      OR (action='FORCE_TAKEOVER' AND detail->>'targetAssigneeId'=$2))
+      ORDER BY created_at DESC,id DESC LIMIT 1`,[ticket.id,employee]);
+    return result.rows[0]?.released??false;
+  }
+
+  private async requestDeliveryHoldsAssignment(client:PoolClient,ticket:TicketRow):Promise<boolean> {
+    if(ticket.service_type!=='REQ')return false;
+    return !!(await client.query(`SELECT 1 FROM request_approvals a WHERE a.ticket_id=$1 AND (
+      EXISTS(SELECT 1 FROM request_fulfillments f WHERE f.approval_id=a.id AND f.state='READY')
+      OR EXISTS(SELECT 1 FROM request_delivery_commands c WHERE c.approval_id=a.id AND c.state='PENDING'))`,[ticket.id])).rowCount;
+  }
+
   async attachmentAccess(client:PoolClient,actor:Identity,id:string) {
     await client.query('SELECT pg_advisory_xact_lock_shared($1)',[ROLE_AUTHORIZATION_LOCK]);
     await this.requireActive(client,actor);
     const ticket=await this.accessible(client,actor,id,true);
     const member=await client.query('SELECT 1 FROM group_memberships WHERE employee_id=$1 AND group_id=$2',[actor.id,ticket.owner_group_id]);
     // Internal files require current owner-group membership; a pending handover does not grant it.
-    return {internal:!!member.rowCount,writable:!['CLOSED','CANCELLED','REJECTED'].includes(ticket.status)};
+    const requester=ticket.requester_id===actor.id;
+    const handingOver=ticket.assignee_id===actor.id&&!!ticket.pending_assignee_id;
+    const activeAccess=requester||!!member.rowCount||ticket.pending_assignee_id===actor.id||await canAdministerTickets(client,actor.id)
+      ||await this.isCoordinator(client,id,actor.id)
+      ||!!ticket.delegation_id&&await this.delegation(client,actor.id,ticket.delegation_id,false)===ticket.requester_id;
+    return {internal:!!member.rowCount,writable:activeAccess&&!['CLOSED','CANCELLED','REJECTED'].includes(ticket.status)
+      &&(requester||!handingOver&&!await this.previouslyReleased(client,ticket,actor.id))};
   }
 
   async list(actor: Identity, mine: boolean, status: string | undefined, page: number, size: number, queue?: string): Promise<object> {
@@ -356,7 +392,7 @@ export class TicketsService {
     const result = await this.pool.query<{
       items: TicketResponseRow[]; counts: Partial<Record<TicketStatus, number>>; total: number; work_queues?: WorkQueueCounts;
     }>(`WITH scoped AS MATERIALIZED (
-        SELECT t.*,${names} FROM tickets t WHERE ${mine ? `ticket_site_access(t.id,$1) AND ${mineAccess}` : `(${platformAdminSql('$1')} OR ticket_triage_access(t.id,$1) OR (ticket_site_access(t.id,$1) AND ${workAccess}))`}
+        SELECT t.*,${names} FROM tickets t WHERE ${mine ? `ticket_site_access(t.id,$1) AND ${mineAccess}` : `(${platformAdminSql('$1')} OR ticket_triage_access(t.id,$1) OR ${historicalAccess('$1')} OR (ticket_site_access(t.id,$1) AND ${workAccess}))`}
       ), selected AS MATERIALIZED (
         SELECT t.* FROM scoped t WHERE ${condition}
       ), page_rows AS (
@@ -390,8 +426,11 @@ export class TicketsService {
     const client = await this.pool.connect();
     try {
       const ticket = await this.accessible(client, actor, id);
-      const events = await client.query(`SELECT v.action,v.actor_id AS "actorId",e.display_name AS "actorName",v.from_status AS "fromStatus",v.to_status AS "toStatus",v.detail,v.created_at AS "createdAt"
-        FROM ticket_events v LEFT JOIN employees e ON e.id=v.actor_id WHERE v.ticket_id=$1 ORDER BY v.created_at,v.id`, [id]);
+      const events = await client.query(`SELECT v.action,v.actor_id AS "actorId",e.display_name AS "actorName",target.display_name AS "targetName",
+        v.from_status AS "fromStatus",v.to_status AS "toStatus",v.detail,v.created_at AS "createdAt"
+        FROM ticket_events v LEFT JOIN employees e ON e.id=v.actor_id
+        LEFT JOIN employees target ON target.id=v.detail->>'targetAssigneeId'
+        WHERE v.ticket_id=$1 ORDER BY v.created_at,v.id`, [id]);
       const membership = await client.query('SELECT 1 FROM group_memberships WHERE employee_id=$1 AND group_id=$2', [actor.id, ticket.owner_group_id]);
       const reviewer = await client.query('SELECT 1 FROM priority_reviewers WHERE employee_id=$1 AND group_id=$2',[actor.id,ticket.owner_group_id]);
       const groupMember = !!membership.rowCount || ticket.pending_assignee_id === actor.id || !!reviewer.rowCount;
@@ -418,7 +457,9 @@ export class TicketsService {
       const priorityDispatcher=await canAdministerTickets(client,actor.id)||!!membership.rowCount&&await canDispatch(client,actor.id,ticket.owner_group_id);
       const dispatcher=priorityDispatcher||coordinator;
       const continuityManager=!!membership.rowCount&&await canManageContinuity(client,actor.id,ticket.owner_group_id);
-      const processing=!!membership.rowCount&&(await client.query<{eligible:boolean}>(
+      const handingOver=ticket.assignee_id===actor.id&&!!ticket.pending_assignee_id;
+      const released=await this.previouslyReleased(client,ticket,actor.id);
+      const processing=!handingOver&&!!membership.rowCount&&(await client.query<{eligible:boolean}>(
         'SELECT ticket_processing_eligible($1,$2) AS eligible',[id,actor.id])).rows[0].eligible;
       const requestCompletionReady=ticket.service_type==='REQ'?(await client.query<{ready:boolean}>(
         'SELECT request_ticket_completion_ready($1) AS ready',[id])).rows[0].ready:undefined;
@@ -432,19 +473,19 @@ export class TicketsService {
         FROM ticket_continuations c WHERE ticket_id=$1 ORDER BY created_at DESC,id`,[id,ticket.responsibility_epoch,ticket.assignee_id,ticket.owner_group_id]):null;
       let canAssignOffer=false;
       if(dispatcher && !ticket.assignee_id && !ticket.pending_assignee_id
-        && (ticket.status==='QUEUED'||ticket.service_type==='REQ'&&ticket.status==='IN_PROGRESS')) {
+        && poolStatuses.includes(ticket.status)) {
         canAssignOffer=!!await this.assignmentPolicy(client,ticket,true);
       }
       return { ...this.publicTicket(ticket),waiting:ticketWaiting(ticket,ticket.waiting_clock),
         pendingClassification:ticket.pending_classification?{
           serviceCode:ticket.pending_classification.serviceCode,reason:ticket.pending_classification.reason}:null,
         canAddInfo:actor.id===ticket.requester_id||delegated,
-        canClaim:!!membership.rowCount&&(await client.query<{eligible:boolean}>('SELECT service_position_eligible($1,$2,$3) AS eligible',
+        canClaim:!released&&!!membership.rowCount&&(await client.query<{eligible:boolean}>('SELECT service_position_eligible($1,$2,$3) AS eligible',
           [JSON.stringify(ticket.service_routing_snapshot),actor.id,ticket.owner_group_id])).rows[0].eligible,
         canDispatchQueued:dispatcher,
         canAssignOffer,
-        canProcess:processing,ownerContinuityRequired,canManageContinuity:continuityManager,
-        ...(ticket.service_type==='REQ'?{requestCompletionReady}:{}),
+        canProcess:processing,ownerContinuityRequired,canManageContinuity:continuityManager&&!handingOver,
+        ...(ticket.service_type==='REQ'?{requestCompletionReady,requestDeliveryHoldsAssignment:await this.requestDeliveryHoldsAssignment(client,ticket)}:{}),
         ...(continuations?{continuations:continuations.rows}:{}),
         ...(canViewRequestProgress(actor.id, ticket.requester_id, ticket.service_type) ? { requestProgress: {
           ...(ticket.status==='CANCELLED' ? { cancellation:progressRow?.cancellation_oa ?? 'NOT_SENT' } : {}),
@@ -463,9 +504,9 @@ export class TicketsService {
         feedback:feedback?.rows[0] ?? null,
         canCorrectClassification:ticket.service_type!=='REQ' && ['QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR'].includes(ticket.status)
           && !ticket.pending_assignee_id && (ticket.assignee_id===actor.id&&processing||(!ticket.assignee_id&&ticket.status==='QUEUED'&&dispatcher)),
-        canChangePriority:(priorityDispatcher||!!reviewer.rowCount)&&!['CLOSED','CANCELLED','REJECTED','PENDING_CONFIRMATION'].includes(ticket.status),
+        canChangePriority:!handingOver&&(priorityDispatcher||!!reviewer.rowCount)&&!['CLOSED','CANCELLED','REJECTED','PENDING_CONFIRMATION'].includes(ticket.status),
         canSuggestPriority:!!membership.rowCount&&ticket.assignee_id===actor.id&&processing&&!['CLOSED','CANCELLED','REJECTED','PENDING_CONFIRMATION'].includes(ticket.status),
-        canReviewPriority:!!reviewer.rowCount && actor.id!==ticket.requester_id && actor.id!==ticket.submitted_by_id
+        canReviewPriority:!handingOver && !!reviewer.rowCount && actor.id!==ticket.requester_id && actor.id!==ticket.submitted_by_id
           && actor.id!==ticket.priority_changed_by
           && ticket.priority_review_state==='PENDING' && !['CLOSED','CANCELLED','REJECTED'].includes(ticket.status),
         ...(alerts ? { priorityAlert:{ reviewersAvailable:!!available?.rowCount,
@@ -473,6 +514,8 @@ export class TicketsService {
           notificationMode:process.env.NOTIFICATION_MODE ?? 'disabled',deliveries:Object.fromEntries(alerts.rows.map(r=>[r.state,r.count])) } } : {}),
         sla: await this.sla.view(client,id), events: groupMember ? events.rows : events.rows.map(event => ({
         action: event.action, fromStatus: event.fromStatus, toStatus: event.toStatus,
+        ...(event.action==='SUBMIT_AND_ROUTE'?{actorName:event.actorName}:{}),
+        ...(event.action==='ASSIGN_OFFER'?{targetName:event.targetName}:{}),
         detail: { comment: event.detail?.comment, reason: event.detail?.reason }, createdAt: event.createdAt,
       })) };
     } finally { client.release(); }
@@ -523,6 +566,7 @@ export class TicketsService {
       const previous=await this.claim(client,actor.id,`priority-review:${id}`,key,input);
       if (previous) return previous as TicketReceipt;
       if (ticket.version!==input.expectedVersion) throw new ConflictException({ code:'VERSION_CONFLICT' });
+      if(ticket.assignee_id===actor.id&&ticket.pending_assignee_id)throw new ConflictException({code:'HANDOVER_PENDING'});
       if (ticket.priority_review_state!=='PENDING' || ['CLOSED','CANCELLED','REJECTED'].includes(ticket.status))
         throw new ConflictException({ code:'PRIORITY_REVIEW_NOT_PENDING' });
       // The active SLA snapshot remains unchanged, including its original P1 clock and breach history.
@@ -555,6 +599,7 @@ export class TicketsService {
       const previous=await this.claim(client,actor.id,`priority-change:${id}`,key,b);
       if(previous)return previous as TicketReceipt;
       if(ticket.version!==b.expectedVersion)throw new ConflictException({code:'VERSION_CONFLICT'});
+      if(ticket.assignee_id===actor.id&&ticket.pending_assignee_id)throw new ConflictException({code:'HANDOVER_PENDING'});
       if(['CLOSED','CANCELLED','REJECTED','PENDING_CONFIRMATION'].includes(ticket.status))throw new ConflictException({code:'PRIORITY_CHANGE_NOT_ALLOWED'});
       const upgrade=Number(b.priority.slice(1))<Number(ticket.priority.slice(1));
       if(b.mode==='APPLY'){
@@ -643,7 +688,7 @@ export class TicketsService {
           [id,service.group_id,input.targetAssigneeId,policy!.deadline,policy!.id,JSON.stringify(intent)])).rows[0];
         await this.record(client,updated,actor.id,'REASSIGN',ticket.status,
           {reason:intent.reason,oldServiceCode:ticket.service_code,targetServiceCode:service.code,
-            oldGroupId:ticket.owner_group_id,targetGroupId:service.group_id,targetAssigneeId:input.targetAssigneeId,
+            oldGroupId:ticket.owner_group_id,oldAssigneeId:ticket.assignee_id,targetGroupId:service.group_id,targetAssigneeId:input.targetAssigneeId,
             assignmentVersion:updated.version,assignmentDueAt:policy!.deadline.toISOString()},requestId,ticket);
         await automaticDispatchAction(client,id,'REASSIGN',actor.id);
         const response=this.receipt(updated);
@@ -678,6 +723,7 @@ export class TicketsService {
   }
 
   private async requireProcessing(client:PoolClient,ticket:TicketRow,employee:string){
+    if(ticket.assignee_id===employee&&ticket.pending_assignee_id)throw new ConflictException({code:'HANDOVER_PENDING'});
     const result=await client.query<{eligible:boolean}>('SELECT ticket_processing_eligible($1,$2) AS eligible',[ticket.id,employee]);
     if(!result.rows[0].eligible)throw new ForbiddenException({code:'TICKET_CONTINUITY_REQUIRED'});
   }
@@ -789,14 +835,14 @@ export class TicketsService {
       const ticket = await this.accessible(client, actor, id, true);
       const member = await client.query('SELECT 1 FROM group_memberships WHERE employee_id=$1 AND group_id=$2 FOR SHARE', [actor.id, ticket.owner_group_id]);
       const administratorDispatch=!ticket.assignee_id
-        &&(ticket.status==='QUEUED'||ticket.service_type==='REQ'&&ticket.status==='IN_PROGRESS')
+        &&poolStatuses.includes(ticket.status)
         &&['REASSIGN','CANCEL_HANDOVER','ASSIGN_OFFER','CANCEL_OFFER'].includes(body.action)
         &&(await canAdministerTickets(client,actor.id)||await this.isCoordinator(client,id,actor.id));
       const delegatedInfo=body.action==='ADD_INFO' && !!ticket.delegation_id
         && await this.delegation(client,actor.id,ticket.delegation_id,false)===ticket.requester_id;
       if(['ADD_INFO','CONFIRM','REOPEN','CANCEL'].includes(body.action) && ticket.requester_id!==actor.id && !delegatedInfo)
         throw new ForbiddenException({code:'TICKET_ACTION_NOT_AUTHORIZED'});
-      if(!ticket.assignee_id&&(ticket.status==='QUEUED'||ticket.service_type==='REQ'&&ticket.status==='IN_PROGRESS')
+      if(!ticket.assignee_id&&poolStatuses.includes(ticket.status)
         &&['REASSIGN','CANCEL_HANDOVER','ASSIGN_OFFER','CANCEL_OFFER'].includes(body.action)
         &&!administratorDispatch&&!await canDispatch(client,actor.id,ticket.owner_group_id))throw new ForbiddenException({code:'DISPATCH_ROLE_REQUIRED'});
       const previous = await this.claim(client, actor.id, `action:${id}`, key, body);
@@ -804,11 +850,16 @@ export class TicketsService {
       if (ticket.version !== body.expectedVersion) throw new ConflictException({ code: 'VERSION_CONFLICT' });
       const denial = ownershipDenial(ticket, actor.id, !!member.rowCount, body.action, administratorDispatch);
       if (denial) throw new ConflictException({ code: denial });
+      if(body.action==='ACCEPT'&&await this.previouslyReleased(client,ticket,actor.id))
+        throw new ConflictException({code:'TICKET_REASSIGNMENT_REQUIRED'});
       if(ticket.requester_id!==actor.id && !delegatedInfo && !member.rowCount && ticket.pending_assignee_id!==actor.id && !administratorDispatch)
         throw new ForbiddenException({code:'TICKET_ACTION_NOT_AUTHORIZED'});
       const role = (ticket.requester_id === actor.id && ['ADD_INFO','CONFIRM','REOPEN','CANCEL'].includes(body.action)) || delegatedInfo
         ? 'requester' : 'agent';
       const next = transition(ticket.status, role, body, ticket.service_type);
+      if(['RETURN_TO_POOL','REASSIGN','INITIATE_HANDOVER','FORCE_TAKEOVER','ASSIGN_OFFER','ACCEPT_HANDOVER','ACCEPT_OFFER'].includes(body.action)
+        &&await this.requestDeliveryHoldsAssignment(client,ticket))
+        throw new ConflictException({code:'REQUEST_DELIVERY_HOLDS_ASSIGNMENT'});
       if(ticket.service_type==='REQ' && body.action==='CANCEL') {
         if((await client.query(`SELECT 1 FROM request_approvals a WHERE a.ticket_id=$1 AND (
           EXISTS (SELECT 1 FROM request_fulfillments f WHERE f.approval_id=a.id)
@@ -865,7 +916,7 @@ export class TicketsService {
         if (!target.rowCount || body.targetAssigneeId === ticket.assignee_id || body.targetAssigneeId === actor.id) throw new BadRequestException({ code: 'INVALID_HANDOVER_TARGET' });
         await this.requirePosition(client,ticket.service_routing_snapshot,body.targetAssigneeId!,body.targetGroupId!);
         pendingGroup = body.targetGroupId!; pendingAssignee = body.targetAssigneeId!;
-        const policy=await this.assignmentPolicy(client,ticket,false,body.targetGroupId);
+        const policy=await this.assignmentPolicy(client,ticket,true,body.targetGroupId);
         assignmentKind='HANDOVER';assignmentState='PENDING';assignmentOfferedAt=policy?.offeredAt??new Date();
         assignmentDueAt=policy?.deadline??null;assignmentPolicyVersionId=policy?.id??null;
       }
@@ -898,6 +949,7 @@ export class TicketsService {
           : ['DECLINE_HANDOVER','DECLINE_OFFER'].includes(body.action)?'DECLINED':'CANCELLED';
         assignmentKind=null;assignmentDueAt=null;assignmentOfferedAt=null;assignmentPolicyVersionId=null;
       }
+      if(['DECLINE_HANDOVER','RETURN_TO_POOL'].includes(body.action))assignee=null;
       const pendingClassification=pendingGroup && pendingAssignee && assignmentKind==='HANDOVER'
         ? ticket.pending_classification : null;
       const before = ticket.status;
@@ -927,7 +979,7 @@ export class TicketsService {
           ...(['REQUEST_INFO','WAIT_VENDOR'].includes(body.action)?{waitingReason:body.waitingReason,waitingSince:waitingSince?.toISOString()}:{}),
           ...(continuationId?{authorizedAssigneeId:ticket.assignee_id,responsibilityEpoch:ticket.responsibility_epoch}:{}),
           vendorReference: body.vendorReference, vendorOwner: body.vendorOwner, resolutionCategory: body.resolutionCategory, evidence: body.evidence,
-          ...(['REASSIGN','INITIATE_HANDOVER','ASSIGN_OFFER','FORCE_TAKEOVER'].includes(body.action) || body.action.endsWith('_HANDOVER') || body.action.endsWith('_OFFER') ? {
+          ...(['REASSIGN','RETURN_TO_POOL','INITIATE_HANDOVER','ASSIGN_OFFER','FORCE_TAKEOVER'].includes(body.action) || body.action.endsWith('_HANDOVER') || body.action.endsWith('_OFFER') ? {
             oldGroupId:ticket.owner_group_id,oldAssigneeId:ticket.assignee_id,
             targetGroupId:body.targetGroupId??ticket.pending_group_id??ticket.owner_group_id,
             targetAssigneeId:body.targetAssigneeId??ticket.pending_assignee_id,
@@ -940,6 +992,8 @@ export class TicketsService {
       if (body.action==='ACCEPT_HANDOVER' && group!==ticket.owner_group_id && ticket.priority_review_state==='PENDING')
         await this.record(client,updated.rows[0],actor.id,'P1_REVIEW_ROUTED',next,{ oldGroupId:ticket.owner_group_id,targetGroupId:group,generation:ticket.priority_review_generation },requestId,ticket);
       await automaticDispatchAction(client,id,body.action,actor.id);
+      if(['DECLINE_HANDOVER','DECLINE_OFFER','RETURN_TO_POOL'].includes(body.action))await ensureTriage(client,id,'RETURNED_TO_POOL',actor.id);
+      if(body.action==='REOPEN')await ensureTriage(client,id,'UNASSIGNED_RECOVERY',actor.id);
       const response = this.receipt((await client.query<TicketRow>('SELECT * FROM tickets WHERE id=$1',[id])).rows[0]);
       await client.query('UPDATE api_idempotency SET response=$4 WHERE actor_id=$1 AND scope=$2 AND key=$3', [actor.id, `action:${id}`, key, JSON.stringify(response)]);
       return response;

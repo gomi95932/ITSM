@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { onMounted,ref,watch } from 'vue';
 import { Download,LoaderCircle,Paperclip,RefreshCw,Upload } from 'lucide-vue-next';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
 import { api,attachmentRequest,errorText } from '../api';
-import { createRequestKey } from '../request-key';
+import { attachmentAccept,attachmentSize as size,uploadTicketAttachment } from '../ticket-attachments';
 import { formatDate } from '../labels';
 import ContentBoundary from './ContentBoundary.vue';
 type Item={id:string;name:string;mime:string;size:number;visibility:'PUBLIC'|'INTERNAL';scanStatus:string;createdAt:string};
@@ -14,7 +12,6 @@ const props=defineProps<{ticketId:string;version:number}>();
 const listing=ref<Listing>(),error=ref(''),busy=ref(false),loading=ref(false),file=ref<File>(),input=ref<HTMLInputElement>();
 const visibility=ref<'PUBLIC'|'INTERNAL'>('PUBLIC'),safe=ref(false),notice=ref('');
 const states:Record<string,string>={PENDING:'待上传',UPLOADING:'上传中',SCANNING:'安全扫描中',CLEAN:'已通过扫描',QUARANTINED:'已隔离，禁止下载',FAILED:'校验或扫描未通过'};
-const size=(n:number)=>n>=1048576?`${(n/1048576).toFixed(1)} MB`:`${Math.ceil(n/1024)} KB`;
 watch(file,()=>{safe.value=false;});
 watch(visibility,()=>{safe.value=false;notice.value='';});
 async function load(){
@@ -28,13 +25,8 @@ async function upload(){
   if(selected.size<1||selected.size>listing.value.maxBytes){error.value=`文件大小须在 1 字节至 ${size(listing.value.maxBytes)} 之间。`;return;}
   busy.value=true;error.value='';notice.value='正在上传并扫描';
   try{
-    const extensions:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',pdf:'application/pdf',txt:'text/plain',log:'text/plain',csv:'text/csv'};
-    const mime=extensions[selected.name.split('.').pop()?.toLowerCase()??''];
-    const digest=bytesToHex(sha256(new Uint8Array(await selected.arrayBuffer())));
-    const grant=await api<Grant>(`/tickets/${props.ticketId}/attachments/presign`,{method:'POST',key:createRequestKey(),
-      body:{contentClass:'GENERAL',name:selected.name,mime,size:selected.size,sha256:digest,visibility:visibility.value}});
-    const response=await attachmentRequest(grant.url,'PUT',grant.headers,selected),result=await response.json();
-    notice.value=result.scanStatus==='CLEAN'?'附件已上传并通过扫描。':'附件已隔离，禁止下载。';
+    const status=await uploadTicketAttachment(props.ticketId,selected,visibility.value,listing.value.maxBytes);
+    notice.value=status==='CLEAN'?'附件已上传并通过扫描。':'附件已隔离，禁止下载。';
     file.value=undefined;safe.value=false;if(input.value)input.value.value='';
   }catch(e){error.value=errorText(e);notice.value='';}
   finally{busy.value=false;await load();}
@@ -62,7 +54,7 @@ watch(()=>props.version,load);onMounted(load);
       </li></ul>
       <p v-else class="muted">暂无附件</p>
       <form v-if="listing.canUpload" class="attachment-form" @submit.prevent="upload">
-        <label>添加附件<input ref="input" type="file" accept=".png,.jpg,.jpeg,.pdf,.txt,.log,.csv" :disabled="busy" @change="choose"/></label>
+        <label>添加附件<input ref="input" type="file" :accept="attachmentAccept" :disabled="busy" @change="choose"/></label>
         <label v-if="listing.canInternal">可见范围<select v-model="visibility" :disabled="busy"><option value="PUBLIC">员工可见</option><option value="INTERNAL">工程师内部</option></select></label>
         <p class="caption">单个文件最多 {{size(listing.maxBytes)}}。请勿上传密码、密钥、个人敏感资料或安全事件证据。</p>
         <ContentBoundary v-if="file" v-model="safe"/>

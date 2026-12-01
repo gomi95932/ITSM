@@ -1,4 +1,4 @@
-import { test,expect } from './fixtures';
+import { test,expect,selectEmployeeService } from './fixtures';
 import { seedIntake } from '../support/request-intake.mjs';
 
 test.skip(process.env.ITSM_REQUEST_INTAKE_CI_ENABLED!=='true','Requires the disposable request intake API');
@@ -9,8 +9,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     const subject=`试点权限申请 ${viewport.name}`;
     await page.setViewportSize({width:viewport.width,height:viewport.height});
     await page.goto('/');
-    await page.getByRole('button',{name:'服务目录',exact:true}).click();
-    await page.getByRole('region',{name:'服务申请'}).getByRole('button',{name:new RegExp(service.name)}).click();
+    await selectEmployeeService(page,service.code);
     await expect(page.getByRole('heading',{name:'提交服务申请',exact:true})).toBeVisible();
     await page.getByRole('textbox',{name:'申请标题'}).fill(subject);
     await page.getByRole('textbox',{name:'申请说明'}).fill('日常盘点需要查看库存明细');

@@ -9,6 +9,8 @@ export interface Ownership {
 }
 
 export function ownershipDenial(ticket: Ownership, actor: string, member: boolean, action: TicketAction, administratorDispatch=false): string | undefined {
+  if (ticket.assignee_id === actor && ticket.pending_assignee_id && ticket.assignment_kind === 'HANDOVER'
+    && !['ADD_INFO','CONFIRM','REOPEN','CANCEL'].includes(action)) return 'HANDOVER_PENDING';
   if (action === 'ACCEPT') {
     if (!member) return 'OWNER_GROUP_REQUIRED';
     if (ticket.assignee_id) return 'TICKET_ALREADY_ASSIGNED';
@@ -16,8 +18,8 @@ export function ownershipDenial(ticket: Ownership, actor: string, member: boolea
   } else if (['ACCEPT_HANDOVER', 'DECLINE_HANDOVER','ACCEPT_OFFER','DECLINE_OFFER'].includes(action)) {
     if (ticket.pending_assignee_id !== actor || ticket.assignment_kind !== (action.endsWith('OFFER') ? 'OFFER' : 'HANDOVER'))
       return 'HANDOVER_TARGET_REQUIRED';
-  } else if (['REASSIGN', 'CANCEL_HANDOVER', 'ASSIGN_OFFER','CANCEL_OFFER','REQUEST_INFO', 'WAIT_VENDOR', 'RESUME_VENDOR', 'RESOLVE'].includes(action)) {
-    const queuedRouting = !ticket.assignee_id && (ticket.status === 'QUEUED'||ticket.service_type==='REQ'&&ticket.status==='IN_PROGRESS')
+  } else if (['REASSIGN', 'RETURN_TO_POOL', 'CANCEL_HANDOVER', 'ASSIGN_OFFER','CANCEL_OFFER','REQUEST_INFO', 'WAIT_VENDOR', 'RESUME_VENDOR', 'RESOLVE'].includes(action)) {
+    const queuedRouting = !ticket.assignee_id && ['QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR'].includes(ticket.status)
       && ['REASSIGN', 'CANCEL_HANDOVER','ASSIGN_OFFER','CANCEL_OFFER'].includes(action);
     if (!member && !(administratorDispatch && queuedRouting)) return 'OWNER_GROUP_REQUIRED';
     if (action === 'ASSIGN_OFFER' && ticket.assignee_id) return 'TICKET_ALREADY_ASSIGNED';

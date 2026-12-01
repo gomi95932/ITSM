@@ -7,12 +7,18 @@ export type ActorRole = 'requester' | 'agent';
 export function transition(status: TicketStatus, role: ActorRole, input: Omit<TicketActionInput, 'contentClass'>, serviceType?: string): TicketStatus {
   const { action } = input;
   const agent = role === 'agent';
+  if(action==='RETURN_TO_POOL'){
+    if(!agent||!['QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR'].includes(status))
+      throw new ConflictException({code:'INVALID_TRANSITION'});
+    if(!input.reason?.trim())throw new BadRequestException({code:'HANDOVER_REASON_REQUIRED'});
+    return status;
+  }
   const allowed: Partial<Record<TicketStatus, Partial<Record<string, TicketStatus>>>> = agent
     ? {
         QUEUED: { ACCEPT: 'IN_PROGRESS', REASSIGN: 'QUEUED', ASSIGN_OFFER: 'QUEUED' },
         IN_PROGRESS: { ACCEPT: 'IN_PROGRESS', REQUEST_INFO: 'WAITING_USER', WAIT_VENDOR: 'WAITING_VENDOR', RESOLVE: 'PENDING_CONFIRMATION', REASSIGN: 'IN_PROGRESS', ASSIGN_OFFER:'IN_PROGRESS' },
-        WAITING_USER: { ACCEPT: 'WAITING_USER', REASSIGN: 'WAITING_USER' },
-        WAITING_VENDOR: { ACCEPT: 'WAITING_VENDOR', RESUME_VENDOR: 'IN_PROGRESS', RESOLVE: 'PENDING_CONFIRMATION', REASSIGN: 'WAITING_VENDOR' },
+        WAITING_USER: { ACCEPT: 'WAITING_USER', REASSIGN: 'WAITING_USER', ASSIGN_OFFER: 'WAITING_USER' },
+        WAITING_VENDOR: { ACCEPT: 'WAITING_VENDOR', RESUME_VENDOR: 'IN_PROGRESS', RESOLVE: 'PENDING_CONFIRMATION', REASSIGN: 'WAITING_VENDOR', ASSIGN_OFFER: 'WAITING_VENDOR' },
         PENDING_CONFIRMATION: { ACCEPT: 'PENDING_CONFIRMATION', REASSIGN: 'PENDING_CONFIRMATION' },
       }
     : {

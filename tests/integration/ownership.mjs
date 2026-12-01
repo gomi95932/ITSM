@@ -80,27 +80,30 @@ assert.equal((await request(`/tickets/${t.id}`,c)).status,200);
 assert.ok((await request('/tickets?mine=false&page=1&size=100',c)).data.items.some(row=>row.id===t.id));
 assert.equal((await act(t,peer,'ACCEPT_HANDOVER',{comment:'Not intended recipient'})).status,409);
 assert.equal((await act(t,owner,'REASSIGN',handoverBody)).status,409);
+assert.equal((await act(t,owner,'RESOLVE',{comment:'Late processing attempt',resolutionCategory:'FIX',evidence:'Synthetic'})).data.code,'HANDOVER_PENDING');
+assert.equal((await act(t,owner,'CANCEL_HANDOVER',{reason:'Attempt to withdraw after transfer'})).data.code,'HANDOVER_PENDING');
+const slaBeforeReturn=await sql(`SELECT row_to_json(s)::text FROM sla_cycles s WHERE ticket_id=${quote(t.id)}`);
 t=await ok(t,c,'DECLINE_HANDOVER',{reason:'More information needed'});
 assert.equal((await queue(c,'handled')).items.some(row=>row.id===t.id),false,'declining a handover is not handling');
 await inQueue(t,c,'incoming',false);
 await inQueue(t,owner,'outgoing',false);
-assert.equal(t.assigneeId,owner);assert.equal(t.pendingAssigneeId,null);assert.equal((await request(`/tickets/${t.id}`,c)).status,404);
-t=await ok(t,owner,'REASSIGN',handoverBody);
-t=await ok(t,owner,'CANCEL_HANDOVER',{reason:'Handled by current team'});
-assert.equal(t.pendingAssigneeId,null);assert.equal(t.assigneeId,owner);
-t=await ok(t,owner,'REASSIGN',handoverBody);
+assert.equal(t.assigneeId,null);assert.equal(t.pendingAssigneeId,null);assert.equal((await request(`/tickets/${t.id}`,c)).status,200);
+assert.equal((await request(`/tickets/${t.id}`,owner)).data.canClaim,false);
+assert.equal((await act(t,owner,'ACCEPT',{comment:'Attempt to reclaim'})).data.code,'TICKET_REASSIGNMENT_REQUIRED');
+assert.equal(await sql(`SELECT row_to_json(s)::text FROM sla_cycles s WHERE ticket_id=${quote(t.id)}`),slaBeforeReturn);
+t=await ok(t,'demo-admin-1','REASSIGN',handoverBody);
 const slaBefore=await sql(`SELECT row_to_json(s)::text FROM sla_cycles s WHERE ticket_id=${quote(t.id)}`);
 t=await ok(t,c,'ACCEPT_HANDOVER',{comment:'Received by applications'});
 await inQueue(t,c,'incoming',false);
 await inQueue(t,c,'assigned',true);
 await inQueue(t,c,'handled',true);
 await inQueue(t,owner,'assigned',false);
-await inQueue(t,owner,'handled',false);
+await inQueue(t,owner,'handled',true);
 assert.equal(t.ownerGroupId,'applications');assert.equal(t.assigneeId,c);assert.equal(t.pendingAssigneeId,null);
-assert.equal((await request(`/tickets/${t.id}`,owner)).status,404);
+assert.equal((await request(`/tickets/${t.id}`,owner)).status,200);
 assert.equal(await sql(`SELECT row_to_json(s)::text FROM sla_cycles s WHERE ticket_id=${quote(t.id)}`),slaBefore,'handover does not reset SLA');
 assert.equal(await sql(`SELECT count(*) FROM audit_logs WHERE ticket_id=${quote(t.id)} AND action='ACCEPT_HANDOVER'
-  AND before_value->>'assigneeId'=${quote(owner)} AND after_value->>'assigneeId'=${quote(c)}`),'1');
+  AND before_value->>'assigneeId' IS NULL AND after_value->>'assigneeId'=${quote(c)}`),'1');
 assert.equal(await sql(`SELECT count(*) FROM ticket_events e WHERE e.ticket_id=${quote(t.id)} AND NOT EXISTS
   (SELECT 1 FROM audit_logs a JOIN outbox_events o ON o.event_id=a.event_id WHERE a.event_id=e.id)`),'0');
 // History survives a same-group handover and closure, but never grants new read access.
@@ -139,14 +142,14 @@ await sql(`UPDATE employees SET active=true WHERE id=${quote(c)}`);
 await inQueue(t,c,'unassigned',true);
 t=await ok({...t,version:recovered.version},c,'ACCEPT',{comment:'Reclaimed after recovery'});
 assert.equal(t.status,'IN_PROGRESS');assert.equal(t.assigneeId,c);
-// Membership removal invalidates only the named pending target, leaving current ownership intact.
+// A departed recipient releases the handover to the dispatch queue.
 let pending=await create();pending=await ok(pending,owner,'ACCEPT',{comment:'Investigating'});
 pending=await ok(pending,owner,'REASSIGN',{targetGroupId:'service-desk',targetAssigneeId:peer,reason:'Same group handover'});
 await sql(`DELETE FROM group_memberships WHERE employee_id=${quote(peer)} AND group_id='service-desk'`);
 assert.equal((await request('/tickets?mine=false&queue=incoming',peer)).status,404);
 assert.equal((await request(`/tickets/${pending.id}`,peer)).status,404);
 await until(async()=>JSON.parse(await sql(`SELECT row_to_json(t)::text FROM tickets t WHERE id=${quote(pending.id)}`)).pending_assignee_id===null);
-const p=JSON.parse(await sql(`SELECT row_to_json(t)::text FROM tickets t WHERE id=${quote(pending.id)}`));assert.equal(p.assignee_id,owner);
+const p=JSON.parse(await sql(`SELECT row_to_json(t)::text FROM tickets t WHERE id=${quote(pending.id)}`));assert.equal(p.assignee_id,null);
 await sql(`INSERT INTO group_memberships(employee_id,group_id) VALUES (${quote(peer)},'service-desk')`);
 // Unassigned routing retains the old group until the recipient confirms.
 await sql(`INSERT INTO role_bindings(id,employee_id,role_code,group_id,valid_from,valid_to,status,requested_by,reviewed_by,reason)

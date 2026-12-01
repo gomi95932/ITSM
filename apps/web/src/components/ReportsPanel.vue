@@ -131,7 +131,7 @@ const completion = (item:Item, type:Report['serviceType']) => item.resolution?.c
       </section>
       <section v-if="report.services.length" class="responsibility-section" aria-label="服务维度统计">
         <h2>服务维度统计</h2>
-        <p class="report-note">所选负责人下的全部服务，名称为当前目录名称。交接仅统计这些工单已有记录的本组接收事件，不含发起、拒收、撤回或其他组接收。</p>
+        <p class="report-note">所选负责人下的全部服务，名称为当前目录名称。交接统计以本组已接收记录为准。</p>
         <div class="table-wrap report-table"><table aria-label="服务指标汇总"><thead><tr><th>服务</th><th>工单数</th><th>未结束</th><th>待接收</th><th>本组已接收交接</th><th>已首响</th><th>{{report.serviceType==='REQ'?'已交付':'已解决'}}</th><th>整单曾超时</th><th>重开工单</th><th>满意度</th></tr></thead>
           <tbody><tr v-for="service in report.services" :key="service.serviceCode">
             <td class="service-name">{{service.name}}<small>{{service.serviceCode}}</small></td><td>{{service.metrics.tickets}}</td><td>{{service.metrics.active}}</td>

@@ -1,5 +1,5 @@
 import { createHash,randomUUID } from 'node:crypto';
-import { test,expect } from './fixtures';
+import { test,expect,selectEmployeeService } from './fixtures';
 
 for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',width:390,height:844}]){
   test(`attachment controls work without secure-context crypto on ${viewport.name}`,async({page})=>{
@@ -46,3 +46,58 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   });
 }
+
+test('intake uploads selected files and pasted screenshots, and retries without creating a second ticket',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/api/v1/attachment-config',route=>route.fulfill({json:{configured:true,maxBytes:20*1024*1024}}));
+  const stored=new Map<string,{name:string;mime:string;size:number;uploaded:boolean}>();
+  let createRequests=0,failScreenshot=true;
+  page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/v1/tickets')createRequests++;});
+  await page.route('**/api/v1/tickets/*/attachments**',async route=>{
+    const request=route.request(),path=new URL(request.url()).pathname;
+    const base=path.split('/attachments')[0]+'/attachments';
+    if(path===base)return route.fulfill({json:{items:[...stored].filter(([,item])=>item.uploaded).map(([id,item])=>({
+      ...item,id,visibility:'PUBLIC',scanStatus:'CLEAN',createdAt:new Date().toISOString(),
+    })),configured:true,canUpload:true,maxBytes:20*1024*1024}});
+    if(path.endsWith('/presign')){
+      const id=randomUUID(),data=request.postDataJSON();
+      expect(data.visibility).toBe('PUBLIC');
+      stored.set(id,{name:data.name,mime:data.mime,size:data.size,uploaded:false});
+      return route.fulfill({status:201,json:{id,url:`${base}/${id}/content`,headers:{'Content-Type':'application/octet-stream'}}});
+    }
+    const item=stored.get(path.split('/').at(-2)!)!;
+    expect(request.postDataBuffer()?.length).toBe(item.size);
+    if(item.mime==='image/png'&&failScreenshot){
+      failScreenshot=false;
+      return route.fulfill({status:503,json:{code:'ATTACHMENTS_UNAVAILABLE'}});
+    }
+    item.uploaded=true;
+    return route.fulfill({json:{scanStatus:'CLEAN'}});
+  });
+  await page.goto('/');
+  await selectEmployeeService(page,'INC-BIZ');
+  await page.getByRole('textbox',{name:'问题标题'}).fill(`Intake attachment ${randomUUID().slice(0,8)}`);
+  const description=page.getByRole('textbox',{name:'详细情况'});
+  await description.fill('A synthetic incident with a log and screenshot');
+  await page.getByLabel('添加附件').setInputFiles({name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic log')});
+  await description.evaluate(element=>{
+    const data=new DataTransfer();
+    data.items.add(new File([new Uint8Array([137,80,78,71,13,10,26,10])],'clipboard.png',{type:'image/png'}));
+    element.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  });
+  await expect(page.getByText(/screenshot-.*\.png/)).toBeVisible();
+  await expect(description).toHaveValue('A synthetic incident with a log and screenshot');
+  await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
+  await page.getByRole('combobox',{name:'紧急程度'}).selectOption('MEDIUM');
+  await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
+  await page.getByRole('button',{name:'核对信息'}).click();
+  await page.getByRole('button',{name:'确认提交'}).click();
+  await expect(page.getByRole('heading',{name:'工单已提交'})).toBeVisible();
+  await page.getByRole('button',{name:'重试未上传附件'}).click();
+  const attachments=page.getByRole('region',{name:'工单附件'});
+  await expect(attachments.getByText('fixture.txt')).toBeVisible();
+  await expect(attachments.getByText(/screenshot-.*\.png/)).toBeVisible();
+  expect(createRequests).toBe(1);
+  expect([...stored.values()].filter(item=>item.name==='fixture.txt')).toHaveLength(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

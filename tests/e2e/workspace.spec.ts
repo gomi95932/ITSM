@@ -1,15 +1,13 @@
-import { test,expect } from './fixtures';
+import { randomUUID } from 'node:crypto';
+import { test,expect,selectEmployeeService } from './fixtures';
 test('explicit proxy grant, ordinary GEN intake, correction and revocation stay scoped on desktop and mobile',async({page})=>{
   test.setTimeout(60000);
   await page.setViewportSize({width:1440,height:1000});await page.goto('/');
-  await page.getByRole('button',{name:'代报授权',exact:true}).click();
-  await page.getByRole('combobox',{name:'受托支持人员'}).selectOption('agent-2');
-  await page.getByRole('checkbox',{name:/同意受托人代我提交普通工单/}).check();
-  await page.getByRole('button',{name:'确认授权'}).click();
-  await expect(page.getByText('我 → 应用支持工程师')).toBeVisible();
-  await page.screenshot({path:'test-results/delegation-desktop.png',fullPage:true});
+  await expect(page.getByRole('button',{name:'代报授权',exact:true})).toHaveCount(0);
+  const grant=randomUUID();
+  expect((await page.request.post('/api/v1/delegations',{headers:{'X-Dev-User':'employee-1'},data:{
+    id:grant,delegateId:'agent-2',expiresAt:new Date(Date.now()+3600000).toISOString(),consent:true}})).ok()).toBe(true);
   await page.setViewportSize({width:390,height:844});
-  await page.screenshot({path:'test-results/delegation-mobile.png',fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.getByRole('combobox',{name:'开发身份'}).selectOption('agent-2');
   await page.getByRole('button',{name:'服务目录',exact:true}).click();
@@ -38,10 +36,7 @@ test('explicit proxy grant, ordinary GEN intake, correction and revocation stay 
   await expect(page.getByRole('region',{name:'工单分类'})).toContainText('原分类：其他 IT 事项');
   await page.screenshot({path:'test-results/classification-mobile.png',fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
-  await page.getByRole('button',{name:'代报授权',exact:true}).click();
-  await page.getByRole('button',{name:'撤销授权'}).click();
-  await expect(page.getByText('已撤销')).toBeVisible();
+  expect((await page.request.post(`/api/v1/delegations/${grant}/revoke`,{headers:{'X-Dev-User':'employee-1'}})).ok()).toBe(true);
   await page.getByRole('combobox',{name:'开发身份'}).selectOption('agent-2');await page.goto('/'+hash);
   await expect(page.getByRole('alert')).toBeVisible();
 });
@@ -50,8 +45,8 @@ test('employee and IT workbench complete a real ticket round trip',async({page})
   await page.setViewportSize({width:1440,height:1000});await page.goto('/');
   await expect(page.getByRole('heading',{name:'我提交的工单',exact:true})).toBeVisible();
   await page.screenshot({path:'test-results/employee-desktop.png',fullPage:true});
-  await page.getByRole('button',{name:'服务目录',exact:true}).click();
-  await page.getByRole('button',{name:/业务系统故障/}).click();
+  for(const label of ['服务目录','服务概览','代报授权'])await expect(page.getByRole('button',{name:label,exact:true})).toHaveCount(0);
+  await selectEmployeeService(page,'INC-BIZ');
   await page.getByRole('textbox',{name:'问题标题'}).fill('E2E WMS 登录异常');
   await page.getByRole('textbox',{name:'详细情况'}).fill('今天无法登录 WMS，请协助排查。');
   await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
@@ -75,7 +70,8 @@ test('employee and IT workbench complete a real ticket round trip',async({page})
   await page.getByRole('textbox',{name:'回复内容'}).fill('已接单，正在排查登录服务');
   await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'接单并回复',exact:true}).last().click();
-  await expect(page.getByRole('button',{name:'提交解决方案',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'完成结案',exact:true})).toBeVisible();
+  await expect(page.locator('section > .action-list').getByRole('button')).toHaveText(['请求补充','发起交接','完成结案']);
   await expect(page.locator('.ticket-meta')).toContainText('当前处理人：服务台工程师');
   await page.getByRole('button',{name:'返回工单列表'}).click();
   await page.getByRole('button',{name:'我负责的在办工单'}).click();
@@ -93,6 +89,7 @@ test('employee and IT workbench complete a real ticket round trip',async({page})
   await page.getByRole('button',{name:'发起交接',exact:true}).last().click();
   await expect(page.locator('.ticket-meta')).toContainText('待交接人：应用支持工程师（待接单）');
   await expect(page.locator('.ticket-meta')).toContainText('当前处理人：服务台工程师');
+  await expect(page.getByRole('heading',{name:'处理操作',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'返回工单列表'}).click();
   await page.getByRole('button',{name:'待对方接收'}).click();
   await expect(page.getByRole('button',{name:/E2E WMS 登录异常/})).toBeVisible();
@@ -118,12 +115,12 @@ test('employee and IT workbench complete a real ticket round trip',async({page})
   await page.screenshot({path:'test-results/handover-accepted-mobile.png',fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.setViewportSize({width:1440,height:1000});
-  await page.getByRole('button',{name:'提交解决方案',exact:true}).click();
+  await page.getByRole('button',{name:'完成结案',exact:true}).click();
   await page.getByRole('textbox',{name:'解决说明'}).fill('已恢复登录服务');
   await page.getByRole('combobox',{name:'解决分类'}).selectOption({label:'故障恢复'});
   await page.getByRole('textbox',{name:'验证依据'}).fill('WMS 登录验证通过');
   await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
-  await page.getByRole('button',{name:'提交解决方案',exact:true}).last().click();
+  await page.getByRole('button',{name:'完成结案',exact:true}).last().click();
   await expect(page.locator('.ticket-meta .status')).toHaveText('待确认');
   await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
   await page.goto('/'+ticketHash);await expect(page.getByRole('heading',{name:'E2E WMS 登录异常'})).toBeVisible();

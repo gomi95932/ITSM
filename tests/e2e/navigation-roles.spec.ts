@@ -1,4 +1,5 @@
 import {test,expect} from './fixtures';
+import {randomUUID} from 'node:crypto';
 
 for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
   test(`sidebar groups follow employee, engineer and administrator access at ${viewport.width}px`,async({page})=>{
@@ -9,6 +10,7 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
     const work=nav.getByRole('region',{name:'工单处理'});
     const admin=nav.getByRole('region',{name:'系统管理'});
     await expect(employee.getByRole('button',{name:'我提交的工单'})).toBeVisible();
+    await expect(employee.getByRole('button')).toHaveText(['我提交的工单','知识库','系统使用说明']);
     await expect(work).toHaveCount(0);
     await expect(admin).toHaveCount(0);
 
@@ -47,3 +49,24 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   });
 }
+
+test('platform administrators receive and process improvement suggestions',async({page})=>{
+  const title=`配置建议 ${randomUUID().slice(0,8)}`;
+  await page.goto('/');
+  expect((await page.request.get('/api/v1/admin/system-suggestions',{headers:{'X-Dev-User':'employee-1'}})).status()).toBe(404);
+  await page.getByRole('combobox',{name:'开发身份'}).selectOption('demo-admin-1');
+  await page.getByRole('button',{name:'合理化建议',exact:true}).click();
+  await page.getByRole('button',{name:'新增建议',exact:true}).click();
+  await page.getByLabel('建议标题').fill(title);
+  await page.getByLabel('改进建议').fill('Add a filter for recently edited service entries.');
+  await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
+  await page.getByRole('button',{name:'提交建议',exact:true}).click();
+  const suggestion=page.getByRole('article').filter({has:page.getByRole('heading',{name:title})});
+  await expect(suggestion).toContainText('待处理');
+  await suggestion.getByRole('button',{name:'记录处理结果',exact:true}).click();
+  await suggestion.getByLabel('处理结果').fill('Accepted for the next maintenance cycle.');
+  await suggestion.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
+  await suggestion.getByRole('button',{name:'完成处理',exact:true}).click();
+  await expect(suggestion).toContainText('已处理');
+  await expect(suggestion).toContainText('Accepted for the next maintenance cycle.');
+});
