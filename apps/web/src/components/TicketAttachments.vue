@@ -1,23 +1,26 @@
 <script setup lang="ts">
-import { onMounted,ref,watch } from 'vue';
+import { computed,onMounted,ref,watch } from 'vue';
 import { Download,LoaderCircle,Paperclip,RefreshCw,Upload } from 'lucide-vue-next';
-import { api,attachmentRequest,errorText } from '../api';
-import { attachmentAccept,attachmentSize as size,uploadTicketAttachment } from '../ticket-attachments';
+import { api,errorText } from '../api';
+import { attachmentAccept,attachmentSize as size,isAttachmentImage,readTicketAttachment,uploadTicketAttachment } from '../ticket-attachments';
 import { formatDate } from '../labels';
 import ContentBoundary from './ContentBoundary.vue';
+import AttachmentImagePreview from './AttachmentImagePreview.vue';
 type Item={id:string;name:string;mime:string;size:number;visibility:'PUBLIC'|'INTERNAL';scanStatus:string;createdAt:string};
 type Listing={items:Item[];enabled:boolean;configured:boolean;canUpload:boolean;canInternal:boolean;maxBytes:number};
-type Grant={id?:string;url:string;headers:Record<string,string>};
 const props=defineProps<{ticketId:string;version:number}>();
 const listing=ref<Listing>(),error=ref(''),busy=ref(false),loading=ref(false),file=ref<File>(),input=ref<HTMLInputElement>();
 const visibility=ref<'PUBLIC'|'INTERNAL'>('PUBLIC'),safe=ref(false),notice=ref('');
 const states:Record<string,string>={PENDING:'待上传',UPLOADING:'上传中',SCANNING:'安全扫描中',CLEAN:'已通过扫描',QUARANTINED:'已隔离，禁止下载',FAILED:'校验或扫描未通过'};
+const canPreview=(item:Item)=>listing.value?.configured&&item.scanStatus==='CLEAN'&&isAttachmentImage(item.mime);
+// The content API returns originals; keep automatic reads bounded on long ticket histories.
+const automaticPreviews=computed(()=>new Set(listing.value?.items.filter(item=>canPreview(item)&&item.size<=1024*1024).slice(0,3).map(item=>item.id)));
 watch(file,()=>{safe.value=false;});
 watch(visibility,()=>{safe.value=false;notice.value='';});
 async function load(){
   loading.value=true;
   try{listing.value=await api<Listing>(`/tickets/${props.ticketId}/attachments`);if(!listing.value.canInternal)visibility.value='PUBLIC';}
-  catch(e){error.value=errorText(e);}finally{loading.value=false;}
+  catch(e){listing.value=undefined;error.value=errorText(e);}finally{loading.value=false;}
 }
 function choose(event:Event){file.value=(event.target as HTMLInputElement).files?.[0];error.value='';notice.value='';}
 async function upload(){
@@ -34,8 +37,7 @@ async function upload(){
 async function download(item:Item){
   if(busy.value)return;busy.value=true;error.value='';
   try{
-    const grant=await api<Grant>(`/tickets/${props.ticketId}/attachments/${item.id}/download`,{method:'POST'});
-    const response=await attachmentRequest(grant.url,'GET',grant.headers),blob=await response.blob(),url=URL.createObjectURL(blob);
+    const blob=await readTicketAttachment(props.ticketId,item.id),url=URL.createObjectURL(blob);
     const link=document.createElement('a');link.href=url;link.download=item.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),30_000);
   }catch(e){error.value=errorText(e);}finally{busy.value=false;}
 }
@@ -49,6 +51,7 @@ watch(()=>props.version,load);onMounted(load);
     <p v-if="loading&&!listing" class="muted">正在加载附件</p>
     <template v-if="listing">
       <ul v-if="listing.items.length" class="attachment-list"><li v-for="item in listing.items" :key="item.id">
+        <AttachmentImagePreview v-if="canPreview(item)" :ticket-id="ticketId" :id="item.id" :name="item.name" :mime="item.mime" :size="item.size" :automatic="automaticPreviews.has(item.id)"/>
         <div class="attachment-info"><strong>{{item.name}}</strong><small>{{size(item.size)}} · {{item.visibility==='INTERNAL'?'工程师内部':'员工可见'}} · {{formatDate(item.createdAt)}}</small><span :class="item.scanStatus==='QUARANTINED'||item.scanStatus==='FAILED'?'danger-text':'muted'">{{states[item.scanStatus]??'待核验'}}</span></div>
         <button v-if="item.scanStatus==='CLEAN'" class="icon-button" :title="`下载 ${item.name}`" :aria-label="`下载 ${item.name}`" :disabled="busy" @click="download(item)"><Download :size="18"/></button>
       </li></ul>

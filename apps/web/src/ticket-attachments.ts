@@ -8,6 +8,13 @@ export const attachmentAccept=Object.keys(mimeByExtension).map(extension=>'.'+ex
 export type AttachmentVisibility='PUBLIC'|'INTERNAL';
 export const attachmentMime=(file:File)=>mimeByExtension[file.name.split('.').pop()?.toLowerCase()??''];
 export const attachmentSize=(n:number)=>n>=1048576?`${(n/1048576).toFixed(1)} MB`:`${Math.ceil(n/1024)} KB`;
+export const isAttachmentImage=(mime:string)=>mime==='image/png'||mime==='image/jpeg';
+
+export async function readTicketAttachment(ticketId:string,id:string,signal?:AbortSignal):Promise<Blob> {
+  const grant=await api<{url:string;headers:Record<string,string>}>(`/tickets/${ticketId}/attachments/${id}/download`,{method:'POST',signal});
+  const response=await attachmentRequest(grant.url,'GET',grant.headers,undefined,signal);
+  return response.blob();
+}
 
 export async function uploadTicketAttachment(ticketId:string,file:File,visibility:AttachmentVisibility,maxBytes:number):Promise<string> {
   const mime=attachmentMime(file);
