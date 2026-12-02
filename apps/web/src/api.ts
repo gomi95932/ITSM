@@ -22,10 +22,12 @@ export async function api<T>(path: string,options: { method?: string; body?: unk
     typeof data.appointmentId==='string'?data.appointmentId:undefined);
   return data as T;
 }
-export async function attachmentRequest(url:string,method:'GET'|'PUT',headers:Record<string,string>,body?:Blob):Promise<Response> {
+export async function attachmentRequest(url:string,method:'GET'|'PUT',headers:Record<string,string>,body?:Blob,signal?:AbortSignal):Promise<Response> {
   if(!/^\/api\/v1\/tickets\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/content$/i.test(url))throw new ApiError(400,'INVALID_ATTACHMENT');
+  const timeout=AbortSignal.timeout(150_000);
   const response=await fetch(url,{method,credentials:'same-origin',redirect:'error',headers:{...headers,
-    ...(development?{'X-Dev-User':devUser()}:{}),...(currentUser?.csrfToken?{'X-CSRF-Token':currentUser.csrfToken}:{})},body,signal:AbortSignal.timeout(150_000)});
+    ...(development?{'X-Dev-User':devUser()}:{}),...(currentUser?.csrfToken?{'X-CSRF-Token':currentUser.csrfToken}:{})},body,
+    signal:signal&&typeof AbortSignal.any==='function'?AbortSignal.any([signal,timeout]):timeout});
   if(!response.ok){const data=await response.json().catch(()=>({}));throw new ApiError(response.status,data.code??'REQUEST_FAILED');}
   return response;
 }
