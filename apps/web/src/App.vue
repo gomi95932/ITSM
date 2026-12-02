@@ -130,10 +130,7 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
       <nav aria-label="主要导航">
         <section class="nav-group" aria-label="员工服务"><h2 class="nav-caption">员工服务</h2>
           <button :class="{active:view==='mine'}" @click="navigate('mine')"><ClipboardList :size="19"/>我提交的工单</button>
-          <button v-if="canWorkTickets" :class="{active:view==='catalog'}" @click="navigate('catalog')"><LayoutGrid :size="19"/>服务目录</button>
-          <button v-if="canWorkTickets" :class="{active:view==='overview'}" @click="navigate('overview')"><Network :size="19"/>服务概览</button>
           <button :class="{active:view==='knowledge'}" @click="navigate('knowledge')"><BookOpen :size="19"/>知识库</button>
-          <button v-if="canWorkTickets" :class="{active:view==='delegations'}" @click="navigate('delegations')"><UserRound :size="19"/>代报授权</button>
           <button :class="{active:view==='help'}" @click="navigate('help')"><HelpCircle :size="19"/>系统使用说明</button>
         </section>
         <section v-if="canWorkTickets" class="nav-group" aria-label="工单处理"><h2 class="nav-caption">工单处理</h2>
@@ -147,6 +144,9 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
           <button v-if="user.canManageRoles&&!user.canManageRouting" :class="{active:view==='appointments'}" @click="navigate('appointments')"><Users :size="19"/>岗位任职</button>
         </section>
         <section v-if="canManageSystem" class="nav-group" aria-label="系统管理"><h2 class="nav-caption">系统管理</h2>
+          <button :class="{active:view==='catalog'}" @click="navigate('catalog')"><LayoutGrid :size="19"/>服务目录</button>
+          <button :class="{active:view==='overview'}" @click="navigate('overview')"><Network :size="19"/>服务概览</button>
+          <button :class="{active:view==='delegations'}" @click="navigate('delegations')"><UserRound :size="19"/>代报授权</button>
           <button v-if="user.canManageRoles" :class="{active:view==='roles'}" @click="navigate('roles')"><ShieldCheck :size="19"/>角色授权</button>
           <button v-if="user.canManageRoles" :class="{active:view==='support-structure'}" @click="navigate('support-structure')"><Users :size="19"/>支持组</button>
           <button v-if="user.canManageRoles" :class="{active:view==='appointments'}" @click="navigate('appointments')"><Users :size="19"/>岗位任职</button>
@@ -166,9 +166,9 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
         <TicketDetail v-else-if="selected" :key="`${user.id}:${selected}`" :id="selected" :user="user" @back="back" @changed="load(true)"/>
         <template v-else>
           <div class="page-title"><div><p class="eyebrow">{{['queue','reports','routing','routing-config','priority-config','service-structure','support-structure','fulfillments','directory','operation-logs','operations','appointments'].includes(view)?'SUPPORT OPERATIONS':'IT SERVICE DESK'}}</p><h1>{{title}}</h1></div><button v-if="view==='mine'||view==='catalog'" class="primary" @click="create()"><Plus :size="18"/>提交报障</button><button v-else-if="view==='queue'||view==='notifications'" class="icon-button" title="刷新" aria-label="刷新列表" :disabled="loading" @click="load()"><RefreshCw :size="19" :class="{spin:loading}"/></button></div>
-          <CatalogBrowser v-if="view==='catalog'&&canWorkTickets" :catalog="catalog" @select="create"/>
-          <ServiceOverviewPanel v-else-if="view==='overview'&&canWorkTickets"/>
-          <DelegationsPanel v-else-if="view==='delegations'&&canWorkTickets" :user="user"/>
+          <CatalogBrowser v-if="view==='catalog'&&canManageSystem" :catalog="catalog" @select="create"/>
+          <ServiceOverviewPanel v-else-if="view==='overview'&&canManageSystem"/>
+          <DelegationsPanel v-else-if="view==='delegations'&&canManageSystem" :user="user"/>
           <SystemSuggestionsPanel v-else-if="view==='suggestions'&&user.canManageRouting" :key="user.id"/>
           <FulfillmentPanel v-else-if="view==='fulfillments'" :key="user.id" @open="openTicket"/>
           <KnowledgePanel v-else-if="view==='knowledge'" :key="user.id" :user="user"/>
