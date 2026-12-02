@@ -16,6 +16,8 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
 
     await page.getByRole('combobox',{name:'开发身份'}).selectOption('agent-1');
     await expect(work.getByRole('button',{name:'IT 工作台'})).toBeVisible();
+    await expect(employee.getByRole('button')).toHaveText(['我提交的工单','知识库','系统使用说明']);
+    for(const label of ['服务目录','服务概览','代报授权'])await expect(nav.getByRole('button',{name:label,exact:true})).toHaveCount(0);
     await expect(work.getByRole('button',{name:'交付与回收'})).toBeVisible();
     await expect(admin).toHaveCount(0);
     await work.getByRole('button',{name:'IT 工作台'}).click();
@@ -23,11 +25,14 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
 
     await page.getByRole('combobox',{name:'开发身份'}).selectOption('agent-2');
     await expect(work.getByRole('button',{name:'IT 工作台'})).toBeVisible();
+    await expect(employee.getByRole('button')).toHaveText(['我提交的工单','知识库','系统使用说明']);
     await expect(work.getByRole('button',{name:'路由告警'})).toHaveCount(0);
     await expect(admin).toHaveCount(0);
 
     await page.getByRole('combobox',{name:'开发身份'}).selectOption('demo-admin-1');
     await expect(employee).toBeVisible();
+    await expect(employee.getByRole('button')).toHaveText(['我提交的工单','知识库','系统使用说明']);
+    for(const label of ['服务目录','服务概览','代报授权'])await expect(admin.getByRole('button',{name:label,exact:true})).toBeVisible();
     await expect(work.getByRole('button',{name:'IT 工作台'})).toBeVisible();
     await expect(work.getByRole('button',{name:'服务报表'})).toBeVisible();
     await expect(work.getByRole('button',{name:'消息通知'})).toBeVisible();
