@@ -78,7 +78,7 @@ assert.notEqual(await sql(`UPDATE service_catalog_revisions SET snapshot='{}' WH
 await publishDirectory(code,change.name,system);
 
 const generic={...change,code:genCode,type:'GEN',name:'试验平台通用支持'};
-next=structuredClone((await current()).config);
+let next=structuredClone((await current()).config);
 next.mappings.push({...next.mappings.find(m=>m.serviceCode===code),serviceCode:genCode});
 await publish(next,generic);
 await publishDirectory(genCode,generic.name,system);
@@ -112,7 +112,7 @@ assert.equal((await ok(request(`/tickets/${ticket.id}`,'agent-1'))).assigneeId,o
 assert.equal(await sql(`SELECT service_routing_snapshot::text FROM tickets WHERE id=${quote(ticket.id)}`),snapshot);
 assert.equal(await sql(`SELECT row_to_json(s)::text FROM sla_cycles s WHERE ticket_id=${quote(ticket.id)}`),sla);
 
-let next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=false;
+next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=false;
 await publish(next,{...edited,expectedVersion:2,published:false});
 assert.equal((await create(3)).data.code,'SERVICE_UNAVAILABLE');
 next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=true;
