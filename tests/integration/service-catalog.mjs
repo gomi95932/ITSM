@@ -152,7 +152,7 @@ await ok(review(proposal,'demo-admin-2','REJECT'));
 next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===reqCode).enabled=false;
 await publish(next,{...reqChange,published:false});
 next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===genCode).enabled=false;
-await publish(next,{...generic,published:false});
+await publish(next,{...generic,expectedVersion:1,published:false});
 next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=false;
 await publish(next,{...edited,expectedVersion:5,published:false});
 next=structuredClone((await current()).config);
