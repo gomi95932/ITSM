@@ -48,7 +48,7 @@ async function publishDirectory(code,name,systemId){
     navigationVersion:tree.navigationVersion,structureVersion:tree.structureVersion,nodes,
     reason:'Place the CI laboratory service in the published directory before intake'}));
 }
-const suffix=randomUUID().replaceAll('-','').slice(0,10).toUpperCase(),code=`INC-LAB-${suffix}`,reqCode=`REQ-LAB-${suffix}`;
+const suffix=randomUUID().replaceAll('-','').slice(0,10).toUpperCase(),code=`INC-LAB-${suffix}`,genCode=`GEN-LAB-${suffix}`,reqCode=`REQ-LAB-${suffix}`;
 const domain=`domain-${suffix}`,system=`system-${suffix}`,position=`position-${suffix}`,appointment=randomUUID();
 const initial=await current(),config=structuredClone(initial.config);
 config.domains.push({id:domain,name:'独立试验服务域',enabled:true});
@@ -77,6 +77,17 @@ assert.notEqual(await sql(`DELETE FROM service_catalog_revisions WHERE service_c
 assert.notEqual(await sql(`UPDATE service_catalog_revisions SET snapshot='{}' WHERE service_code=${quote(code)}`,false),0);
 await publishDirectory(code,change.name,system);
 
+const generic={...change,code:genCode,type:'GEN',name:'试验平台通用支持'};
+let next=structuredClone((await current()).config);
+next.mappings.push({...next.mappings.find(m=>m.serviceCode===code),serviceCode:genCode});
+await publish(next,generic);
+await publishDirectory(genCode,generic.name,system);
+const genericTicket=await ok(request('/tickets','employee-1',{serviceCode:genCode,formVersion:1,subject:'Generic service intake',
+  description:'A non-request support issue',impact:'INDIVIDUAL',urgency:'LOW',fields:{device:'LAB-01'}}));
+assert.equal(await sql(`SELECT service_type FROM tickets WHERE id=${quote(genericTicket.id)}`),'GEN');
+assert.equal(await sql(`SELECT count(*) FROM request_approvals WHERE ticket_id=${quote(genericTicket.id)}`),'0','GEN tickets do not enter request approval');
+assert.equal((await ok(request(`${path}/catalog`))).items.find(i=>i.code===genCode).canPropose,true);
+
 const create=(version=1,fields={device:'LAB-01'})=>request('/tickets','employee-1',{serviceCode:code,formVersion:version,subject:'Experimental device unavailable',
   description:'Device cannot finish routine operations',impact:'INDIVIDUAL',urgency:'LOW',fields});
 assert.equal((await create(1,{})).data.code,'REQUIRED_FIELDS_MISSING');
@@ -101,7 +112,7 @@ assert.equal((await ok(request(`/tickets/${ticket.id}`,'agent-1'))).assigneeId,o
 assert.equal(await sql(`SELECT service_routing_snapshot::text FROM tickets WHERE id=${quote(ticket.id)}`),snapshot);
 assert.equal(await sql(`SELECT row_to_json(s)::text FROM sla_cycles s WHERE ticket_id=${quote(ticket.id)}`),sla);
 
-let next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=false;
+next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=false;
 await publish(next,{...edited,expectedVersion:2,published:false});
 assert.equal((await create(3)).data.code,'SERVICE_UNAVAILABLE');
 next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=true;
@@ -119,6 +130,15 @@ assert.equal((await request(path,'demo-admin-1',await body(next,req))).data.code
 await sql("INSERT INTO group_memberships(employee_id,group_id) VALUES('demo-admin-1','service-desk') ON CONFLICT DO NOTHING");
 await publish(next,req);
 await publishDirectory(reqCode,req.name,system);
+const draftCode=`REQ-DRAFT-${suffix}`;
+await publish((await current()).config,{...req,code:draftCode,published:false,approval:null,maxValidityDays:null});
+const draft=(await ok(request(`${path}/catalog`))).items.find(item=>item.code===draftCode);
+assert.equal(draft.published,false);
+assert.equal(draft.approval,null);
+assert.equal((await request('/tickets','employee-1',{serviceCode:draftCode,formVersion:1,subject:'Draft request',
+  description:'Unpublished request must be blocked',impact:'INDIVIDUAL',urgency:'LOW',fields:{device:'LAB-01'}})).data.code,'SERVICE_UNAVAILABLE');
+assert.equal((await request(`${path}/preview`,'demo-admin-1',await body((await current()).config,
+  {...req,code:draftCode,expectedVersion:1,initialPublisherId:null,approval:null,maxValidityDays:null}))).data.code,'INVALID_REQUEST_CATALOG');
 assert.equal(await sql(`SELECT count(*) FROM request_catalog_publishers WHERE service_code=${quote(reqCode)} AND employee_id='demo-admin-1'`),'1');
 assert.equal(await sql(`SELECT snapshot->'approval'->>'templateId' FROM request_catalog_versions WHERE service_code=${quote(reqCode)} AND form_version=1`),'CI-LAB-OA');
 const reqChange={...req,expectedVersion:1,initialPublisherId:null};
@@ -140,6 +160,8 @@ await ok(review(proposal,'demo-admin-2','REJECT'));
 
 next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===reqCode).enabled=false;
 await publish(next,{...reqChange,published:false});
+next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===genCode).enabled=false;
+await publish(next,{...generic,expectedVersion:1,published:false});
 next=structuredClone((await current()).config);next.mappings.find(m=>m.serviceCode===code).enabled=false;
 await publish(next,{...edited,expectedVersion:5,published:false});
 next=structuredClone((await current()).config);

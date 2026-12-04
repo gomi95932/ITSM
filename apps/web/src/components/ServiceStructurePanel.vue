@@ -74,8 +74,9 @@ async function load(){
 }
 function reset(){draft.value=copy(published.value);catalogChange.value=undefined;editing.value=false;templateOpen.value=false;reason.value='';}
 function saveTemplate(config:ServiceStructure){draft.value=copy(config);templateOpen.value=false;tab.value='domains';}
-function saveCatalog(change:ServiceCatalogChange,mapping:ServicePositionMapping){
+function saveCatalog(change:ServiceCatalogChange,mapping:ServicePositionMapping|null){
   catalogChange.value=copy(change);
+  if(!mapping)return;
   const index=draft.value.mappings.findIndex(m=>m.serviceCode===mapping.serviceCode);
   if(index<0)draft.value.mappings.push(mapping);else draft.value.mappings.splice(index,1,mapping);
 }

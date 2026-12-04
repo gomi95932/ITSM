@@ -135,7 +135,7 @@ try{
   assert.equal(await snapshot(),beforeFailure);
   const catalog=await structure.catalog(admin);
   assert.ok(catalog.items.filter(x=>x.type==='REQ').every(x=>x.canPropose),'platform admins can maintain REQ catalog');
-  assert.ok(catalog.items.filter(x=>x.type==='GEN').every(x=>!x.canPropose),'GEN remains reserved fallback');
+  assert.ok(catalog.items.filter(x=>x.type==='GEN').every(x=>x.canPropose),'platform admins can maintain GEN catalog services');
   const reqConfig=structuredClone(current.config);
   reqConfig.mappings.push({serviceCode:'REQ-ADMINTEST',domainId:'admin-domain',systemId:'admin-system',primaryPositionId:'admin-position',collaboratingPositionIds:[],enabled:true});
   const req={...catalogChange,code:'REQ-ADMINTEST',type:'REQ',initialPublisherId:admin.id,maxValidityDays:30,
