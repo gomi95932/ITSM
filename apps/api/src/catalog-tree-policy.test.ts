@@ -44,3 +44,12 @@ test('non-system second-level categories support simple services',()=>{
   const leaf={...service,id:'generic',parentId:'uncertain',name:'业务系统故障待分类',serviceCode:'INC-BIZ'};
   assert.equal(catalogTreeInput(input([root,second,leaf])).nodes.length,3);
 });
+
+test('one business system can appear under different top-level categories',()=>{
+  const accountRoot={...root,id:'accounts',name:'账号、权限与数据'};
+  const accountSystem={...system,id:'erp-accounts',parentId:accountRoot.id};
+  const accountService={...service,id:'erp-permission',parentId:accountSystem.id,name:'权限申请',serviceCode:'REQ-ERP-PERM'};
+  assert.equal(catalogTreeInput(input([root,system,service,accountRoot,accountSystem,accountService])).nodes.length,6);
+  assert.throws(()=>catalogTreeInput(input([root,system,{...system,id:'erp-duplicate',name:'ERP别名'}])),
+    (error:any)=>error.getResponse().code==='CATALOG_TREE_DUPLICATE_SYSTEM');
+});

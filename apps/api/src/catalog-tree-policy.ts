@@ -43,8 +43,9 @@ export function catalogTreeInput(body:unknown){
   const systems=new Set<string>();
   for(const node of nodes){
     if(node.kind==='SYSTEM'&&node.systemId){
-      if(systems.has(node.systemId))return invalid('CATALOG_TREE_DUPLICATE_SYSTEM');
-      systems.add(node.systemId);
+      const key=JSON.stringify([node.parentId,node.systemId]);
+      if(systems.has(key))return invalid('CATALOG_TREE_DUPLICATE_SYSTEM');
+      systems.add(key);
     }
   }
   return {expectedVersion:row.expectedVersion as number,navigationVersion:row.navigationVersion as number,
