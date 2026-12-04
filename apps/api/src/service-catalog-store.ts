@@ -18,7 +18,7 @@ export async function validateCatalogBundle(client:Client,actor:string,change:Se
   if(found.rowCount!==groups.length||found.rows.some(group=>!group.enabled&&(change.published||!previousGroups.includes(group.id))))
     throw new BadRequestException({code:'CATALOG_GROUP_UNAVAILABLE'});
   const mapping=config.mappings.find(item=>item.serviceCode===change.code);
-  if(!mapping||mapping.enabled!==change.published||config.positions.find(p=>p.id===mapping.primaryPositionId)?.groupId!==change.groupId)
+  if((!mapping&&change.published)||(mapping&&(mapping.enabled!==change.published||config.positions.find(p=>p.id===mapping.primaryPositionId)?.groupId!==change.groupId)))
     throw new BadRequestException({code:'CATALOG_ROUTING_BUNDLE_REQUIRED'});
   if(change.type==='REQ'){
     if(!row){
@@ -29,7 +29,7 @@ export async function validateCatalogBundle(client:Client,actor:string,change:Se
     }else if(!adminDirect&&!(await client.query(`SELECT 1 FROM request_catalog_publishers p JOIN employees e ON e.id=p.employee_id
       WHERE p.service_code=$1 AND p.employee_id=$2 AND e.active`,[change.code,actor])).rowCount)
       throw new ForbiddenException({code:'CATALOG_PUBLISHER_REQUIRED'});
-    const ids=change.approval!.steps.flatMap(step=>step.approverId?[step.approverId]:[]);
+    const ids=change.approval?.steps.flatMap(step=>step.approverId?[step.approverId]:[])??[];
     if(new Set(ids).size!==ids.length)throw new BadRequestException({code:'DUPLICATE_APPROVER'});
     if(ids.length&&(await client.query('SELECT id FROM employees WHERE id=ANY($1::text[]) AND active',[ids])).rowCount!==ids.length)
       throw new BadRequestException({code:'APPROVER_UNAVAILABLE'});

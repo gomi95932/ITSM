@@ -46,6 +46,14 @@ test('a new request catalog can appoint a synchronized directory employee as its
   assert.throws(()=>serviceCatalogChange({...value,initialPublisherId:'ding:abc'}));
   assert.throws(()=>serviceCatalogChange({...value,groupId:initialPublisherId}));
 });
+test('unpublished REQ can defer approval setup while publishing still requires a complete policy',()=>{
+  const draft={...fixture(),type:'REQ',code:'REQ-DRAFT',published:false,initialPublisherId:'admin-a'};
+  assert.equal(serviceCatalogChange(draft).approval,null);
+  assert.equal(serviceCatalogChange(draft).maxValidityDays,null);
+  assert.throws(()=>serviceCatalogChange({...draft,published:true}));
+  assert.throws(()=>serviceCatalogChange({...draft,maxValidityDays:30}));
+  assert.throws(()=>serviceCatalogChange({...draft,fields:[{key:'invalid field',label:'字段',required:true}]}));
+});
 test('structure proposal preserves validated catalog bundle and rejects unknown top-level data',()=>{
   const body={id:'a8caeb74-5f2c-4a30-bfb2-9ba2fae42e07',expectedVersion:1,config:{domains:[],systems:[],positions:[],appointments:[],mappings:[]},
     reason:'新增目录及岗位映射',contentClass:'GENERAL',catalogChange:fixture()};

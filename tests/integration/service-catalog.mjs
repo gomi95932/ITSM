@@ -130,6 +130,15 @@ assert.equal((await request(path,'demo-admin-1',await body(next,req))).data.code
 await sql("INSERT INTO group_memberships(employee_id,group_id) VALUES('demo-admin-1','service-desk') ON CONFLICT DO NOTHING");
 await publish(next,req);
 await publishDirectory(reqCode,req.name,system);
+const draftCode=`REQ-DRAFT-${suffix}`;
+await publish((await current()).config,{...req,code:draftCode,published:false,approval:null,maxValidityDays:null});
+const draft=(await ok(request(`${path}/catalog`))).items.find(item=>item.code===draftCode);
+assert.equal(draft.published,false);
+assert.equal(draft.approval,null);
+assert.equal((await request('/tickets','employee-1',{serviceCode:draftCode,formVersion:1,subject:'Draft request',
+  description:'Unpublished request must be blocked',impact:'INDIVIDUAL',urgency:'LOW',fields:{device:'LAB-01'}})).data.code,'SERVICE_UNAVAILABLE');
+assert.equal((await request(`${path}/preview`,'demo-admin-1',await body((await current()).config,
+  {...req,code:draftCode,expectedVersion:1,initialPublisherId:null,approval:null,maxValidityDays:null}))).data.code,'INVALID_REQUEST_CATALOG');
 assert.equal(await sql(`SELECT count(*) FROM request_catalog_publishers WHERE service_code=${quote(reqCode)} AND employee_id='demo-admin-1'`),'1');
 assert.equal(await sql(`SELECT snapshot->'approval'->>'templateId' FROM request_catalog_versions WHERE service_code=${quote(reqCode)} AND form_version=1`),'CI-LAB-OA');
 const reqChange={...req,expectedVersion:1,initialPublisherId:null};
