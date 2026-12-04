@@ -13,11 +13,21 @@ test('catalog metadata accepts arbitrary service names and strict controlled fie
 });
 test('catalog metadata rejects overposting, invalid versions, mismatched types and approval bypass',()=>{
   for(const patch of [{admin:true},{expectedVersion:-1},{expectedVersion:1.5},{code:'REQ-LAB'},
-    {code:'INC-<script>'},{type:'GEN'},{name:'\u0000bad'},{sortOrder:-1},{sortOrder:100001},
+    {code:'INC-<script>'},{name:'\u0000bad'},{sortOrder:-1},{sortOrder:100001},
     {visibleGroups:['a','a']},{groupId:'bad group'},{fields:[{key:'device',label:'设备',required:'yes'}]},
     {fields:[{key:'device',label:'设备',required:true,options:['a','a']}]},{initialPublisherId:'admin'},
     {approval:{templateId:'x',steps:[{role:'MANAGER'}]}},{maxValidityDays:30}])
     assert.throws(()=>serviceCatalogChange({...fixture(),...patch}));
+});
+test('GEN catalog services use the controlled non-request fields without request approval metadata',()=>{
+  const value={...fixture(),type:'GEN',code:'GEN-LAB'};
+  const change=serviceCatalogChange(value);
+  assert.equal(change.type,'GEN');
+  assert.equal(change.approval,null);
+  assert.equal(change.maxValidityDays,null);
+  assert.equal(change.initialPublisherId,null);
+  assert.throws(()=>serviceCatalogChange({...value,code:'INC-LAB'}));
+  assert.throws(()=>serviceCatalogChange({...value,approval:{templateId:'OA-LAB',steps:[{role:'MANAGER'}]}}));
 });
 test('new REQ requires explicit initial publisher and controlled approval; existing REQ forbids hidden reappointment',()=>{
   const value={...fixture(),type:'REQ',code:'REQ-LAB',initialPublisherId:'admin-a',maxValidityDays:30,

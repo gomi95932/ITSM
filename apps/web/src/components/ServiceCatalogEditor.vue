@@ -17,7 +17,7 @@ const approvalRoles=[{value:'MANAGER',label:'直线经理'},{value:'SYSTEM_OWNER
 const positions=computed(()=>props.config.positions.filter(p=>p.domainId===route.value.domainId&&p.groupId===form.value.groupId));
 function edit(item?:ServiceCatalogAdminItem){
   error.value='';initialPublisherConfirmed.value=false;
-  form.value=item?{expectedVersion:item.formVersion,code:item.code,type:item.type as 'INC'|'REQ',name:item.name,description:item.description,
+  form.value=item?{expectedVersion:item.formVersion,code:item.code,type:item.type as 'INC'|'REQ'|'GEN',name:item.name,description:item.description,
     published:item.published,groupId:item.groupId,visibleGroups:[...item.visibleGroups],sortOrder:item.sortOrder,fields:copy(item.fields),
     approval:copy(item.approval),maxValidityDays:item.maxValidityDays,initialPublisherId:null}:blank();
   if(props.change&&(!item||props.change.code===item.code)){form.value=copy(props.change);initialPublisherConfirmed.value=!!form.value.initialPublisherId;}
@@ -65,7 +65,7 @@ function setOptions(index:number,event:Event){
       <div class="section-heading"><h2>{{form.expectedVersion?'编辑服务项':'新增服务项'}}</h2><button class="icon-button" title="取消服务项编辑" aria-label="取消服务项编辑" @click="editing=false"><X :size="18"/></button></div>
       <form class="action-form" @submit.prevent="save">
         <div class="form-grid">
-          <label>服务类型<select v-model="form.type" :disabled="form.expectedVersion>0" @change="changeType"><option value="INC">故障服务</option><option value="REQ">标准请求</option></select></label>
+          <label>服务类型<select v-model="form.type" :disabled="form.expectedVersion>0" @change="changeType"><option value="INC">故障服务</option><option value="GEN">通用服务</option><option value="REQ">标准请求</option></select></label>
           <label>服务编码<input v-model="form.code" :readonly="form.expectedVersion>0" required maxlength="40"/></label>
           <label>服务名称<input v-model="form.name" required maxlength="100"/></label>
           <label>展示顺序<input v-model.number="form.sortOrder" type="number" min="0" max="100000" step="1" required/></label>

@@ -68,7 +68,7 @@ export async function catalogAdminRows(client:Client,actor:string){
   return (await client.query(`SELECT c.code,c.type,c.form_version AS "formVersion",c.published,c.name,c.description,c.group_id AS "groupId",
     c.visible_groups AS "visibleGroups",c.field_schema AS fields,c.sort_order AS "sortOrder",v.snapshot->'approval' AS approval,
     v.snapshot->'maxValidityDays' AS "maxValidityDays",
-    (c.type IN ('INC','REQ') AND (c.type='INC' OR EXISTS(SELECT 1 FROM role_bindings r WHERE r.employee_id=$1 AND r.role_code='PLATFORM_ADMIN'
+    (c.type IN ('INC','GEN') OR c.type='REQ' AND (EXISTS(SELECT 1 FROM role_bindings r WHERE r.employee_id=$1 AND r.role_code='PLATFORM_ADMIN'
       AND ${ROLE_EFFECTIVE_SQL})
       OR EXISTS(SELECT 1 FROM request_catalog_publishers p WHERE p.service_code=c.code AND p.employee_id=$1))) AS "canPropose"
     FROM service_catalog c LEFT JOIN request_catalog_versions v ON v.service_code=c.code AND v.form_version=c.form_version

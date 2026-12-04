@@ -18,7 +18,7 @@ export interface ServiceStructureProposal {
   catalogChange?:ServiceCatalogChange;
 }
 export interface ServiceCatalogChange {
-  expectedVersion:number;code:string;type:'INC'|'REQ';name:string;description:string;published:boolean;
+  expectedVersion:number;code:string;type:'INC'|'REQ'|'GEN';name:string;description:string;published:boolean;
   groupId:string;visibleGroups:string[];sortOrder:number;
   fields:{key:string;label:string;required:boolean;options?:string[]}[];
   approval:{templateId:string;steps:{role:'MANAGER'|'SYSTEM_OWNER'|'SECURITY_OWNER'|'RESOURCE_OWNER'|'LICENSE_OWNER'|'DIRECTORY_OWNER';approverId?:string}[]}|null;

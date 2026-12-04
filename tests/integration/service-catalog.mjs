@@ -48,7 +48,7 @@ async function publishDirectory(code,name,systemId){
     navigationVersion:tree.navigationVersion,structureVersion:tree.structureVersion,nodes,
     reason:'Place the CI laboratory service in the published directory before intake'}));
 }
-const suffix=randomUUID().replaceAll('-','').slice(0,10).toUpperCase(),code=`INC-LAB-${suffix}`,reqCode=`REQ-LAB-${suffix}`;
+const suffix=randomUUID().replaceAll('-','').slice(0,10).toUpperCase(),code=`INC-LAB-${suffix}`,genCode=`GEN-LAB-${suffix}`,reqCode=`REQ-LAB-${suffix}`;
 const domain=`domain-${suffix}`,system=`system-${suffix}`,position=`position-${suffix}`,appointment=randomUUID();
 const initial=await current(),config=structuredClone(initial.config);
 config.domains.push({id:domain,name:'独立试验服务域',enabled:true});
@@ -76,6 +76,17 @@ assert.equal(await sql(`SELECT count(*) FROM service_catalog_revisions WHERE ser
 assert.notEqual(await sql(`DELETE FROM service_catalog_revisions WHERE service_code=${quote(code)}`,false),0);
 assert.notEqual(await sql(`UPDATE service_catalog_revisions SET snapshot='{}' WHERE service_code=${quote(code)}`,false),0);
 await publishDirectory(code,change.name,system);
+
+const generic={...change,code:genCode,type:'GEN',name:'试验平台通用支持'};
+next=structuredClone((await current()).config);
+next.mappings.push({...next.mappings.find(m=>m.serviceCode===code),serviceCode:genCode});
+await publish(next,generic);
+await publishDirectory(genCode,generic.name,system);
+const genericTicket=await ok(request('/tickets','employee-1',{serviceCode:genCode,formVersion:1,subject:'Generic service intake',
+  description:'A non-request support issue',impact:'INDIVIDUAL',urgency:'LOW',fields:{device:'LAB-01'}}));
+assert.equal(await sql(`SELECT service_type FROM tickets WHERE id=${quote(genericTicket.id)}`),'GEN');
+assert.equal(await sql(`SELECT count(*) FROM request_approvals WHERE ticket_id=${quote(genericTicket.id)}`),'0','GEN tickets do not enter request approval');
+assert.equal((await ok(request(`${path}/catalog`))).items.find(i=>i.code===genCode).canPropose,true);
 
 const create=(version=1,fields={device:'LAB-01'})=>request('/tickets','employee-1',{serviceCode:code,formVersion:version,subject:'Experimental device unavailable',
   description:'Device cannot finish routine operations',impact:'INDIVIDUAL',urgency:'LOW',fields});

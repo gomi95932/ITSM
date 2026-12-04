@@ -12,7 +12,7 @@ export function serviceCatalogChange(value:unknown):ServiceCatalogChange {
   const keys=['expectedVersion','code','type','name','description','published','groupId','visibleGroups','sortOrder','fields','approval','maxValidityDays','initialPublisherId'];
   if(!plain(value)||Object.keys(value).length!==keys.length||!keys.every(key=>Object.hasOwn(value,key))
     ||!Number.isSafeInteger(value.expectedVersion)||(value.expectedVersion as number)<0
-    ||!['INC','REQ'].includes(String(value.type))||typeof value.code!=='string'
+    ||!['INC','REQ','GEN'].includes(String(value.type))||typeof value.code!=='string'
     ||!new RegExp(`^${value.type}-[A-Z0-9-]{1,36}$`).test(value.code)
     ||!text(value.name,100)||!text(value.description,500)||typeof value.published!=='boolean'||!id(value.groupId)
     ||!Array.isArray(value.visibleGroups)||value.visibleGroups.length>30||!value.visibleGroups.every(id)
@@ -25,7 +25,7 @@ export function serviceCatalogChange(value:unknown):ServiceCatalogChange {
   const checked=validateRequestCatalogPublish({contentClass:'GENERAL',expectedVersion:Math.max(1,value.expectedVersion as number),
     name:value.name,description:value.description,groupId:value.groupId,visibleGroups:value.visibleGroups,fields:value.fields,
     approval:req?value.approval:{templateId:'NOT-APPLICABLE',steps:[{role:'MANAGER'}]},maxValidityDays:req?value.maxValidityDays:1});
-  return {expectedVersion:value.expectedVersion as number,code:value.code,type:value.type as 'INC'|'REQ',name:checked.name.trim(),
+  return {expectedVersion:value.expectedVersion as number,code:value.code,type:value.type as 'INC'|'REQ'|'GEN',name:checked.name.trim(),
     description:checked.description.trim(),published:value.published,groupId:checked.groupId,visibleGroups:[...checked.visibleGroups].sort(),
     sortOrder:value.sortOrder as number,fields:checked.fields,approval:req?checked.approval:null,
     maxValidityDays:req?checked.maxValidityDays:null,initialPublisherId:value.initialPublisherId as string|null};
