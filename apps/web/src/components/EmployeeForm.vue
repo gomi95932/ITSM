@@ -185,14 +185,15 @@ async function submit() {
 <template>
   <section class="request-page">
     <button v-if="!createdTicket" class="text-button" :disabled="busy" @click="exitForm"><ArrowLeft :size="17"/> 返回</button>
-    <div class="page-title"><div><p class="eyebrow">IT 服务台</p><h1>{{isRequest?'提交服务申请':'提交报障'}}</h1></div><button v-if="!createdTicket" class="icon-button" title="语音输入" aria-label="语音输入" :disabled="busy" @click="openVoice"><Mic :size="20"/></button></div>
+    <div class="page-title"><div><p class="eyebrow">IT 服务台</p><h1>{{isRequest?'提交服务申请':'提交报障'}}</h1></div><button v-if="category&&!createdTicket" class="icon-button" title="语音输入" aria-label="语音输入" :disabled="busy" @click="openVoice"><Mic :size="20"/></button></div>
     <p v-if="review&&delegationId" class="muted">申请人：{{delegations.find(item=>item.id===delegationId)?.requesterName}}（授权代报）</p>
     <p v-if="draftNotice&&!review" role="status" class="muted">{{draftNotice}}</p>
     <form v-if="!review" class="request-form" @submit.prevent="check">
-      <label v-if="delegations.length">申请人<select v-model="delegationId" aria-label="申请人"><option value="">本人</option><option v-for="item in delegations" :key="item.id" :value="item.id">{{item.requesterName}}（已授权代报）</option></select></label>
       <label>一级目录 <span class="required">*</span><select v-model="category" required aria-label="一级目录" @change="changeCategory"><option value="" disabled>请选择</option><option v-for="item in categories" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
+      <template v-if="category">
       <label v-if="systems.length">二级分类<select v-model="system" aria-label="二级分类" @change="changeSystem"><option value="">全部</option><option v-for="item in systems" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
-      <label>服务类型 <span class="required">*</span><select v-model="serviceCode" required aria-label="服务类型" :disabled="!category"><option value="" disabled>请选择</option><option v-for="item in selectable" :key="item.code" :value="item.code">{{ item.navigation?.path.at(-1)?.name??item.name }}</option></select></label>
+      <label>服务类型 <span class="required">*</span><select v-model="serviceCode" required aria-label="服务类型"><option value="" disabled>请选择</option><option v-for="item in selectable" :key="item.code" :value="item.code">{{ item.navigation?.path.at(-1)?.name??item.name }}</option></select></label>
+      <label v-if="delegations.length">申请人<select v-model="delegationId" aria-label="申请人"><option value="">本人</option><option v-for="item in delegations" :key="item.id" :value="item.id">{{item.requesterName}}（已授权代报）</option></select></label>
       <label>{{isRequest?'申请标题':'问题标题'}} <span class="required">*</span><input v-model="subject" required maxlength="200" :placeholder="isRequest?'例如：申请 WMS 出库查询权限':'例如：WMS 登录后无法打开出库页面'"/></label>
       <div>
         <label>{{isRequest?'申请说明':'详细情况'}} <span class="required">*</span><textarea v-model="description" required maxlength="10000" rows="5" :aria-describedby="attachmentConfig?.configured?'form-attachment-hint':undefined" :placeholder="isRequest?'说明申请用途及所需范围':'遇到了什么问题？从什么时候开始？'" @paste="pasteScreenshot"/></label>
@@ -208,9 +209,10 @@ async function submit() {
       <div v-if="priorityEvidence&&description===evidenceText" class="detail-section"><strong>分级待核对</strong><p v-if="priorityEvidence.impactQuote">{{priorityEvidence.impact==='COMPANY'?'全公司 / 核心生产':priorityEvidence.impact==='DEPARTMENT'?'部门 / 多人':'单人'}} · 依据：{{priorityEvidence.impactQuote}}</p><p v-if="priorityEvidence.urgencyQuote">{{priorityEvidence.urgency==='HIGH'?'工作中断':priorityEvidence.urgency==='MEDIUM'?'明显影响':'可计划'}} · 依据：{{priorityEvidence.urgencyQuote}}</p><p v-if="!priorityEvidence.impact||!priorityEvidence.urgency" class="muted">影响范围或中断情况仍需补充。</p><button type="button" class="secondary" :disabled="!priorityEvidence.impact&&!priorityEvidence.urgency" @click="adoptPriorityEvidence"><Check :size="16"/>确认采用建议</button></div>
       <label v-for="field in service?.fields ?? []" :key="field.key">{{field.label}} <span v-if="field.required" class="required">*</span><select v-if="field.options" v-model="fields[field.key]" :required="field.required" :aria-label="field.label"><option value="">请选择</option><option v-for="option in field.options" :key="option">{{option}}</option></select><input v-else v-model="fields[field.key]" :required="field.required" :aria-label="field.label" maxlength="500"/></label>
       <label v-if="isRequest">申请有效天数 <span class="required">*</span><input v-model.number="requestedValidityDays" type="number" min="1" :max="service?.maxValidityDays??1" step="1" required aria-label="申请有效天数"/></label>
+      </template>
       <p v-if="error" role="alert" class="error-banner">{{error}}</p>
-      <ContentBoundary v-model="contentSafe"/>
-      <div class="form-footer"><button type="button" class="secondary" @click="emit('close')">取消</button><button class="primary" type="submit">核对信息 <ArrowRight :size="17"/></button></div>
+      <ContentBoundary v-model="contentSafe" :show-declaration="!!category"/>
+      <div v-if="category" class="form-footer"><button type="button" class="secondary" @click="emit('close')">取消</button><button class="primary" type="submit">核对信息 <ArrowRight :size="17"/></button></div>
     </form>
     <div v-else class="review-page">
       <h2>{{createdTicket?'工单已提交':isRequest?'确认申请信息':'确认报障信息'}}</h2>

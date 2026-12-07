@@ -158,7 +158,9 @@ test('employee and IT workbench complete a real ticket round trip',async({page})
   await page.getByRole('button',{name:'我提交的工单',exact:true}).click();
   await page.screenshot({path:'test-results/employee-mobile.png',fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.getByRole('button',{name:'提交报障',exact:true}).click();await page.getByRole('button',{name:'语音输入',exact:true}).click();
+  await page.getByRole('button',{name:'提交报障',exact:true}).click();
+  await page.getByRole('combobox',{name:'一级目录',exact:true}).selectOption({label:'信息化系统'});
+  await page.getByRole('button',{name:'语音输入',exact:true}).click();
   await page.getByRole('textbox',{name:'问题描述',exact:true}).fill('ERP 报错无法打开采购订单');
   await page.getByRole('dialog').getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'整理为草稿'}).click();await expect(page.getByRole('textbox',{name:'问题标题'})).toHaveValue('ERP 报错无法打开采购订单');
@@ -171,6 +173,7 @@ test('security contact and rejected text remain usable on mobile without creatin
   await page.getByRole('button',{name:'提交报障',exact:true}).click();
   await page.getByText('安全事件联络',{exact:true}).click();
   await expect(page.getByText(/请通过公司现有安全应急电话/)).toBeVisible();
+  await page.getByRole('combobox',{name:'一级目录',exact:true}).selectOption({label:'信息化系统'});
   await page.getByRole('button',{name:'语音输入',exact:true}).click();
   const dialog=page.getByRole('dialog');
   await expect(dialog.getByRole('button',{name:'开始录音'})).toHaveCount(0);
