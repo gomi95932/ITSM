@@ -18,6 +18,7 @@ async function recorder(page:Page){
   await page.route('**/api/v1/voice/config',route=>route.fulfill({json:{recordingEnabled:true,maxSeconds:30,maxBytes:2000000}}));
   await page.goto('/');
   await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  await page.getByRole('combobox',{name:'一级目录',exact:true}).selectOption({label:'信息化系统'});
   await page.getByRole('button',{name:'语音输入',exact:true}).click();
 }
 

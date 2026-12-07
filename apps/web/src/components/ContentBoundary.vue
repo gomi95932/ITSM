@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted,ref } from 'vue';
 import { api } from '../api';
-defineProps<{modelValue:boolean}>();
+withDefaults(defineProps<{modelValue:boolean;showDeclaration?:boolean}>(),{showDeclaration:true});
 const emit=defineEmits<{'update:modelValue':[value:boolean]}>();
 const contact=ref('请通过公司现有安全应急电话或线下联系信息安全负责人，请勿在此提交证据。');
 onMounted(async()=>{
@@ -11,7 +11,7 @@ onMounted(async()=>{
 </script>
 <template>
   <div class="content-boundary">
-    <label class="checkbox-label"><input type="checkbox" required :checked="modelValue" @change="emit('update:modelValue',($event.target as HTMLInputElement).checked)"/> 本次内容不含密码、密钥及安全事件证据</label>
+    <label v-if="showDeclaration" class="checkbox-label"><input type="checkbox" required :checked="modelValue" @change="emit('update:modelValue',($event.target as HTMLInputElement).checked)"/> 本次内容不含密码、密钥及安全事件证据</label>
     <details><summary>安全事件联络</summary><p class="muted">{{contact}}</p></details>
   </div>
 </template>
