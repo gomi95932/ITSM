@@ -5,6 +5,7 @@ import { AuthService } from './auth.service.js';
 import { Database } from './database.service.js';
 import { IntakePolicyService } from './intake-policy.service.js';
 import { ROLE_AUTHORIZATION_LOCK,ROLE_EFFECTIVE_SQL } from './role-policy.js';
+import { applyAdminConfiguration,isAdminConfigurationChange } from './admin-configuration.js';
 type H=Record<string,string|undefined>;
 const auth=(h:H)=>({devUser:h['x-dev-user'],cookie:h.cookie,csrf:h['x-csrf-token']});
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -56,6 +57,16 @@ export class OperationsController {
       positions:(await c.query('SELECT id,name,"groupId" FROM support_positions WHERE enabled ORDER BY name')).rows,
       services:(await c.query('SELECT code,name FROM service_catalog ORDER BY code')).rows,
       people:(await c.query('SELECT id,display_name AS name FROM employees WHERE active ORDER BY display_name,id LIMIT 3001')).rows};});}
+  @Post('apply') async apply(@Headers() h:H,@Body() b:unknown){
+    const actor=await this.identity.identity(auth(h),true);
+    if(!isAdminConfigurationChange(b)||!validOperationsConfig(b.config))throw new BadRequestException({code:'INVALID_OPERATIONS_CONFIG'});
+    await this.intake.requireGeneral(actor.id,b,'operations');
+    const input={...b,config:b.config};
+    return this.db.transaction(async c=>{
+      await this.lock(c,actor.id);
+      return applyAdminConfiguration(c,'operations',actor.id,input,(config,previous)=>this.validate(c,config,previous));
+    });
+  }
   @Post() async propose(@Headers() h:H,@Body() b:unknown){const actor=await this.identity.identity(auth(h),true);
     if(!obj(b)||Object.keys(b).some(k=>!['id','expectedVersion','config','reason','contentClass'].includes(k))
       ||!uuid.test(String(b.id))||!Number.isInteger(b.expectedVersion)||!reason(b.reason)||!validOperationsConfig(b.config))

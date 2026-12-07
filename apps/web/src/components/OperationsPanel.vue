@@ -1,18 +1,16 @@
 <script setup lang="ts">
 import {computed,onMounted,ref,watch} from 'vue';
-import {Check,Plus,RefreshCw,Send,Trash2,X} from 'lucide-vue-next';
-import {EMPTY_OPERATIONS,DEFAULT_PRIORITY_POLICY,type OperationsConfig,type SessionUser} from '@itsm/contracts';
+import {Check,Plus,RefreshCw,Trash2} from 'lucide-vue-next';
+import {EMPTY_OPERATIONS,DEFAULT_PRIORITY_POLICY,type OperationsConfig} from '@itsm/contracts';
 import {api,errorText} from '../api';
 import {createRequestKey} from '../request-key';
 import ContentBoundary from './ContentBoundary.vue';
 import OperationLogLink from './OperationLogLink.vue';
-const props=defineProps<{user:SessionUser}>();
 type Option={id:string;name:string};
-type Proposal={id:string;config:OperationsConfig;reason:string;status:string;version:number;proposed_by:string};
 type Section='sites'|'employeeSites'|'groupSites'|'positionSites'|'serviceSites'|'siteRoutes'|'slaTemplates'|'serviceSlas';
-const config=ref<OperationsConfig>(structuredClone(EMPTY_OPERATIONS)),version=ref(1),proposals=ref<Proposal[]>([]);
+const config=ref<OperationsConfig>(structuredClone(EMPTY_OPERATIONS)),version=ref(1);
 const groups=ref<Option[]>([]),positions=ref<Option[]>([]),people=ref<Option[]>([]),services=ref<Option[]>([]);
-const tab=ref<Section>('sites'),busy=ref(false),error=ref(''),reason=ref(''),safe=ref(false),reviewReason=ref(''),reviewSafe=ref(false);
+const tab=ref<Section>('sites'),busy=ref(false),error=ref(''),notice=ref(''),reason=ref(''),safe=ref(false);
 const requestId=ref(createRequestKey());
 const saved=ref('');
 const dirty=computed(()=>JSON.stringify(config.value)!==saved.value);
@@ -21,7 +19,6 @@ const labels:Record<Section,string>={sites:'厂区',employeeSites:'人员范围'
 const sections=Object.keys(labels) as Section[];
 const bindingField:Partial<Record<Section,string>>={employeeSites:'employeeId',groupSites:'groupId',positionSites:'positionId',serviceSites:'serviceCode',serviceSlas:'serviceCode'};
 const enabledSites=computed(()=>config.value.sites.filter(s=>s.enabled));
-const pending=computed(()=>proposals.value.filter(p=>p.status==='PENDING'));
 function options(section:Section):Option[]{return section==='employeeSites'?people.value:section==='groupSites'?groups.value:section==='positionSites'?positions.value:services.value;}
 function rows(section:Section):Record<string,unknown>[] {return config.value[section] as unknown as Record<string,unknown>[];}
 function set(row:Record<string,unknown>,key:string,event:Event){row[key]=(event.target as HTMLInputElement).value;safe.value=false;}
@@ -34,26 +31,23 @@ function add(){const first=enabledSites.value[0]?.id??'';
 function toggleSite(row:Record<string,unknown>,site:string,event:Event){const values=row.siteIds as string[];
   row.siteIds=(event.target as HTMLInputElement).checked?[...values,site]:values.filter(s=>s!==site);safe.value=false;}
 function remove(index:number){rows(tab.value).splice(index,1);safe.value=false;}
-async function load(){busy.value=true;error.value='';try{const r=await api<{current:{version:number;config:OperationsConfig};proposals:Proposal[];groups:Option[];positions:Option[];people:Option[];services:{code:string;name:string}[]}>('/admin/operations');
-  version.value=r.current.version;config.value=structuredClone(r.current.config);saved.value=JSON.stringify(config.value);proposals.value=r.proposals;groups.value=r.groups;positions.value=r.positions;people.value=r.people;
+async function load(){busy.value=true;error.value='';try{const r=await api<{current:{version:number;config:OperationsConfig};groups:Option[];positions:Option[];people:Option[];services:{code:string;name:string}[]}>('/admin/operations');
+  version.value=r.current.version;config.value=structuredClone(r.current.config);saved.value=JSON.stringify(config.value);groups.value=r.groups;positions.value=r.positions;people.value=r.people;
   services.value=r.services.map(s=>({id:s.code,name:s.name}));safe.value=false;
 }catch(e){error.value=errorText(e);}finally{busy.value=false;}}
-async function propose(){if(!safe.value||busy.value)return;busy.value=true;error.value='';try{
-  await api('/admin/operations',{method:'POST',body:{id:requestId.value,expectedVersion:version.value,config:config.value,reason:reason.value,contentClass:'GENERAL'}});
-  reason.value='';await load();
-}catch(e){error.value=errorText(e);}finally{busy.value=false;}}
-async function review(p:Proposal,decision:'APPROVE'|'REJECT'){if(!reviewSafe.value||busy.value)return;busy.value=true;error.value='';try{
-  await api(`/admin/operations/${p.id}/review`,{method:'POST',body:{expectedVersion:p.version,decision,reason:reviewReason.value,contentClass:'GENERAL'}});
-  reviewReason.value='';reviewSafe.value=false;await load();
+async function apply(){if(!saved.value||!safe.value||!reason.value.trim()||busy.value)return;busy.value=true;error.value='';notice.value='';try{
+  const result=await api<{version:number}>('/admin/operations/apply',{method:'POST',body:{id:requestId.value,expectedVersion:version.value,config:config.value,reason:reason.value,contentClass:'GENERAL'}});
+  reason.value='';notice.value=`厂区与服务时限已保存并生效（V${result.version}）。`;await load();
 }catch(e){error.value=errorText(e);}finally{busy.value=false;}}
 onMounted(load);
 </script>
 <template>
   <section class="operations-panel"><div class="section-heading"><p class="muted">当前版本 {{version}}</p><button class="icon-button" title="刷新" aria-label="刷新" :disabled="busy" @click="load"><RefreshCw :size="18"/></button></div>
-    <OperationLogLink module="operations" :disabled="busy||dirty||!!reason||!!reviewReason"/>
+    <OperationLogLink module="operations" :disabled="busy||dirty||!!reason"/>
     <p v-if="error" class="error-banner" role="alert">{{error}}</p>
+    <p v-if="notice" role="status">{{notice}}</p>
     <nav class="section-tabs" aria-label="配置分类"><button v-for="s in sections" :key="s" :class="{selected:tab===s}" @click="tab=s">{{labels[s]}}</button></nav>
-    <form @submit.prevent="propose"><fieldset :disabled="busy"><label class="check-row"><input v-model="config.siteEnforced" type="checkbox" @change="safe=false"/>启用厂区隔离</label>
+    <form @submit.prevent="apply"><fieldset :disabled="busy"><label class="check-row"><input v-model="config.siteEnforced" type="checkbox" @change="safe=false"/>启用厂区隔离</label>
       <div class="section-heading"><h2>{{labels[tab]}}</h2><button type="button" class="secondary" @click="add"><Plus :size="16"/>新增</button></div>
       <div v-if="tab==='sites'" class="rows"><div v-for="site in config.sites" :key="site.id" class="config-row"><label>标识<input v-model="site.id" required maxlength="100" @input="safe=false"/></label><label>名称<input v-model="site.name" required maxlength="100" @input="safe=false"/></label><label class="check-row"><input v-model="site.enabled" type="checkbox" @change="safe=false"/>启用</label></div></div>
       <div v-else-if="tab==='slaTemplates'" class="rows"><section v-for="tpl in config.slaTemplates" :key="tpl.id" class="template-row"><div class="config-row"><label>名称<input v-model="tpl.name" required maxlength="100" @input="safe=false"/></label><label class="check-row"><input v-model="tpl.enabled" type="checkbox" @change="safe=false"/>启用</label></div><table><thead><tr><th>优先级</th><th>响应 / 分钟</th><th>解决或交付 / 分钟</th></tr></thead><tbody><tr v-for="p in (['P1','P2','P3','P4'] as const)" :key="p"><th>{{p}}</th><td><input v-model.number="tpl.targets[p].response" aria-label="响应分钟" type="number" min="1" required @input="safe=false"/></td><td><input v-model.number="tpl.targets[p].resolution" aria-label="解决分钟" type="number" min="1" required @input="safe=false"/></td></tr></tbody></table></section></div>
@@ -65,11 +59,8 @@ onMounted(load);
         <div v-if="Array.isArray(row.siteIds)" class="site-options"><label v-for="s in enabledSites" :key="s.id" class="check-row"><input type="checkbox" :checked="(row.siteIds as string[]).includes(s.id)" @change="toggleSite(row,s.id,$event)"/>{{s.name}}</label></div>
         <button type="button" class="icon-button" title="移除配置行" aria-label="移除配置行" @click="remove(index)"><Trash2 :size="16"/></button>
       </div></div>
-      <label>变更原因<textarea v-model="reason" required maxlength="500" rows="2" @input="safe=false"/></label><ContentBoundary v-model="safe"/><button class="primary" :disabled="!safe||busy"><Send :size="16"/>提交独立复核</button>
+      <label>变更原因<textarea v-model="reason" required maxlength="500" rows="2" @input="safe=false"/></label><ContentBoundary v-model="safe"/><button class="primary" :disabled="!saved||!safe||!reason.trim()||busy"><Check :size="16"/>保存并生效</button>
     </fieldset></form>
-    <section v-if="pending.length" class="review-section"><h2>待复核提案</h2><label>复核意见<textarea v-model="reviewReason" maxlength="500" rows="2" @input="reviewSafe=false"/></label><ContentBoundary v-model="reviewSafe"/>
-      <article v-for="p in pending" :key="p.id" class="proposal-row"><p>{{p.reason}} · {{p.proposed_by}}</p><details><summary>查看变更内容</summary><pre>{{JSON.stringify(p.config,null,2)}}</pre></details><div v-if="p.proposed_by!==props.user.id" class="actions"><button class="secondary" :disabled="busy||!reviewSafe||!reviewReason.trim()" @click="review(p,'REJECT')"><X :size="16"/>拒绝</button><button class="primary" :disabled="busy||!reviewSafe||!reviewReason.trim()" @click="review(p,'APPROVE')"><Check :size="16"/>批准</button></div></article>
-    </section>
   </section>
 </template>
 <style scoped>

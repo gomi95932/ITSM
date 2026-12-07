@@ -5,6 +5,9 @@ import {spawnSync} from 'node:child_process';
 import pg from 'pg';
 import {OperationLogsService} from '../../apps/api/dist/operation-logs.service.js';
 import {SupportService} from '../../apps/api/dist/support.service.js';
+import {OperationsController} from '../../apps/api/dist/operations.controller.js';
+import {PriorityPolicyController} from '../../apps/api/dist/priority-policy.controller.js';
+import {SlaCalendarController} from '../../apps/api/dist/sla-calendar.controller.js';
 
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.DB_HOST!=='127.0.0.1'||process.env.ITSM_SEED_DEV_DATA!=='true')
   throw new Error('DISPOSABLE_OPERATION_LOG_TEST_ONLY');
@@ -23,6 +26,30 @@ try{
   const db={pool,transaction:async fn=>{const c=await pool.connect();try{await c.query('BEGIN');const value=await fn(c);await c.query('COMMIT');return value;}
     catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}};
   const logs=new OperationLogsService(db),support=new SupportService(db,{requireGeneral:async()=>{}});
+  const auth={identity:async headers=>identity(headers.devUser)},intake={requireGeneral:async()=>{}};
+  const headers={'x-dev-user':admin.id};
+  const modules=[
+    ['calendar',new SlaCalendarController(db,auth,intake),config=>({...config,startHour:8})],
+    ['priority',new PriorityPolicyController(db,auth,intake),config=>({...config,reviewMinutes:7})],
+    ['operations',new OperationsController(db,auth,intake),config=>({...config,sites:[{id:'log-site',name:'Log fixture site',enabled:true}]})],
+  ];
+  for(const [module,controller,changeConfig] of modules){
+    const {current}=await controller.list(headers);
+    const input={id:randomUUID(),expectedVersion:current.version,config:changeConfig(current.config),reason:'Direct configuration audit'};
+    await assert.rejects(controller.apply({'x-dev-user':'agent-1'},input),error=>error.getStatus()===403);
+    const attempts=await Promise.allSettled([input,{...input,id:randomUUID()}].map(value=>controller.apply(headers,value)));
+    const saved=attempts.find(result=>result.status==='fulfilled')?.value;
+    assert.ok(saved);assert.equal(attempts.filter(result=>result.status==='fulfilled').length,1);
+    assert.equal(attempts.find(result=>result.status==='rejected').reason.getResponse().code,'VERSION_CONFLICT');
+    assert.equal(saved.version,current.version+1);
+    assert.deepEqual(await controller.apply(headers,{...input,id:saved.id}),saved);
+    assert.equal((await controller.list(headers)).current.version,saved.version);
+    const entries=await logs.list(admin,{module,result:'APPLIED'});
+    assert.equal(entries.total,1);assert.equal(entries.items[0].reason,input.reason);assert.equal(entries.items[0].actorId,admin.id);
+    const detail=await logs.detail(admin,entries.items[0].id);
+    assert.equal(detail.beforeValue.version,current.version);assert.equal(detail.afterValue.version,saved.version);
+    assert.ok(detail.changes.some(change=>change.field.startsWith('config.')));
+  }
   const created=await support.propose(admin,{id:randomUUID(),kind:'GROUP_CREATE',groupId:'log-fixture',expectedGroupVersion:null,
     config:{name:'Log fixture group',description:'test'},reason:'Centralized audit fixture',contentClass:'GENERAL'},true);
   const supportLogs=await logs.list(admin,{module:'support',object:'log-fixture'});

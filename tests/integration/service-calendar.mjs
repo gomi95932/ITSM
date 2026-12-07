@@ -44,10 +44,22 @@ assert.equal(ok(await request('/admin/sla-calendar')).current.version,current.ve
 const review={expectedVersion:1,decision:'APPROVE',reason:'Independent fixture review'};
 assert.equal((await request(`/admin/sla-calendar/${proposal.id}/review`,'demo-admin-1',review)).status,403);
 const sibling=ok(await request('/admin/sla-calendar','demo-admin-1',{...body,id:randomUUID()}),201);
-ok(await request(`/admin/sla-calendar/${proposal.id}/review`,'demo-admin-2',review),201);
+const apply='/admin/sla-calendar/apply',direct={...body,id:randomUUID()};
+assert.equal((await request(apply,'agent-1',direct)).status,403);
+const race=await Promise.all([direct,{...direct,id:randomUUID()}].map(input=>request(apply,'demo-admin-1',input)));
+assert.deepEqual(race.map(r=>r.status).sort(),[201,409]);
+const applied=ok(race.find(r=>r.status===201),201);
+assert.equal(applied.version,current.version+1);
+assert.deepEqual(ok(await request(apply,'demo-admin-1',{...direct,id:applied.id}),201),applied);
+assert.equal(ok(await request('/admin/sla-calendar')).proposals.find(p=>p.id===proposal.id).status,'PENDING');
 assert.equal((await request(`/admin/sla-calendar/${proposal.id}/review`,'demo-admin-2',review)).status,409);
 assert.equal((await request(`/admin/sla-calendar/${sibling.id}/review`,'demo-admin-2',review)).status,409);
+ok(await request(`/admin/sla-calendar/${proposal.id}/review`,'demo-admin-2',{...review,decision:'REJECT'}),201);
 ok(await request(`/admin/sla-calendar/${sibling.id}/review`,'demo-admin-2',{...review,decision:'REJECT'}),201);
+const log=ok(await request(`/admin/operation-logs/admin-config:${applied.id}`));
+assert.equal(log.actorId,'demo-admin-1');assert.equal(log.result,'APPLIED');assert.equal(log.reason,body.reason);
+assert.equal(log.beforeValue.version,current.version);assert.equal(log.afterValue.version,applied.version);
+assert.equal(ok(await request(`/admin/operation-logs?module=calendar&object=${applied.id}`)).total,1);
 assert.equal(await snapshot(before),oldSnapshot,'running clocks retain the complete calendar snapshot');
 const after=await create(),newSnapshot=JSON.parse(await snapshot(after));
 assert.equal(newSnapshot.version,current.version+1);assert.equal(newSnapshot.approved,true);assert.equal(newSnapshot.startHour,8);
@@ -55,9 +67,9 @@ assert.deepEqual(newSnapshot.holidays,config.holidays);assert.deepEqual(newSnaps
 assert.notEqual((await sql(`UPDATE sla_calendars SET approved=false WHERE version=${current.version+1}`,{success:false})).code,0);
 assert.notEqual((await sql(`DELETE FROM sla_calendars WHERE version=${current.version+1}`,{success:false})).code,0);
 for(const patch of [{endHour:8},{holidays:['2026-02-30']},{holidays:['2026-12-25'],workdays:['2026-12-25']}]){
-  assert.equal((await request('/admin/sla-calendar','demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1,config:{...config,...patch}})).status,400);
+  assert.equal((await request(apply,'demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1,config:{...config,...patch}})).status,400);
 }
-assert.equal((await request('/admin/sla-calendar','demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1,contentClass:'SECURITY_SENSITIVE'})).status,403);
+assert.equal((await request(apply,'demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1,contentClass:'SECURITY_SENSITIVE'})).status,403);
 const inactive=ok(await request('/admin/sla-calendar','demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1}),201);
 await sql("UPDATE employees SET active=false WHERE id='demo-admin-1'");
 try{assert.equal((await request(`/admin/sla-calendar/${inactive.id}/review`,'demo-admin-2',review)).status,409);}
@@ -88,8 +100,6 @@ for(const resource of ['sla-calendar','priority-policy']){
   assert.equal(ok(await request(`/admin/${resource}`)).current.version,baseline.version,`${resource}: retired proposer cannot publish a new version`);
   ok(await request(`/admin/${resource}/${concurrent.id}/review`,'demo-admin-2',{...review,decision:'REJECT'}),201);
 }
-// Restore the effective configuration through the same reviewed API, never by editing a historical version.
-const restore=ok(await request('/admin/sla-calendar','demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1,config:current.config,reason:'Restore CI calendar'}),201);
-ok(await request(`/admin/sla-calendar/${restore.id}/review`,'demo-admin-2',review),201);
-assert.equal((await sql(`SELECT count(*) FROM operational_audits WHERE target_id=${q(proposal.id)} AND action IN ('SLA_CALENDAR_PROPOSED','SLA_CALENDAR_APPROVE')`)).text,'2');
-console.log('Service calendar: scope, independent approval, version conflict, replay, immutable history, inactive and concurrently retired proposer, and SLA snapshots passed');
+ok(await request(apply,'demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1,config:current.config,reason:'Restore CI calendar'}),201);
+assert.equal((await sql(`SELECT count(*) FROM operational_audits WHERE target_id=${q(proposal.id)} AND action IN ('SLA_CALENDAR_PROPOSED','SLA_CALENDAR_REJECT')`)).text,'2');
+console.log('Service calendar: administrator apply, concurrent conflict, replay, audit, immutable history, legacy review and SLA snapshots passed');
