@@ -1,5 +1,6 @@
+import {randomUUID} from 'node:crypto';
 import {test,expect} from './fixtures';
-test('service calendar is available to administrators and fits desktop and mobile',async({page})=>{
+test('an administrator saves the service calendar directly on desktop and mobile',async({page,request})=>{
   await page.goto('/');await page.getByRole('combobox',{name:'开发身份'}).selectOption('demo-admin-1');
   await page.getByRole('button',{name:'分级与时限',exact:true}).click();
   const calendar=page.getByRole('region',{name:'服务日历配置',exact:true});
@@ -14,6 +15,23 @@ test('service calendar is available to administrators and fits desktop and mobil
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     const bounds=await calendar.getByLabel('开始时间',{exact:true}).boundingBox();expect(bounds?.width).toBeGreaterThan(80);
     await calendar.getByRole('button',{name:'移除节假日 2026-12-25',exact:true}).click();
+  }
+  const url='/api/v1/admin/sla-calendar',headers={'X-Dev-User':'demo-admin-1'};
+  const {current}=await (await request.get(url,{headers})).json();
+  const changedHour=current.config.startHour===0&&current.config.endHour>1?1:0;
+  try{
+    await calendar.getByRole('combobox',{name:'开始时间'}).selectOption(String(changedHour));
+    await calendar.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
+    await calendar.getByRole('button',{name:'保存并生效',exact:true}).click();
+    await expect(calendar.getByRole('status')).toContainText(`服务日历已保存并生效（V${current.version+1}）`);
+    await expect(calendar.getByRole('heading')).toContainText(`V${current.version+1}`);
+  }finally{
+    const latest=(await (await request.get(url,{headers})).json()).current;
+    if(latest.version!==current.version){
+      const restored=await request.post(`${url}/apply`,{headers,data:{id:randomUUID(),expectedVersion:latest.version,
+        config:current.config,reason:'Restore isolated browser calendar',contentClass:'GENERAL'}});
+      expect(restored.ok()).toBe(true);
+    }
   }
   await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
   await expect(page.getByRole('button',{name:'分级与时限',exact:true})).toBeHidden();

@@ -177,12 +177,12 @@ onBeforeUnmount(()=>{window.removeEventListener('hashchange',syncHash);if(refres
           <RolesPanel v-else-if="view==='roles'" :key="user.id" :user="user"/>
           <OperationLogsPanel v-else-if="view==='operation-logs'&&user.canManageRouting" :key="user.id" :initial="operationLogFilter"/>
           <DirectoryPanel v-else-if="view==='directory'&&user.canManageRouting" :key="user.id"/>
-          <PriorityConfigPanel v-else-if="view==='priority-config'&&user.canManageRouting" :key="user.id" :user="user"/>
+          <PriorityConfigPanel v-else-if="view==='priority-config'&&user.canManageRouting" :key="user.id"/>
           <RoutingAlertsPanel v-else-if="view==='routing'" :key="user.id"/>
           <RoutingConfigPanel v-else-if="view==='routing-config'" :key="user.id" :user="user"/>
           <ServiceStructurePanel v-else-if="view==='service-structure'&&user.canManageRouting" :key="user.id" :user="user"/>
           <SupportStructurePanel v-else-if="view==='support-structure'&&user.canManageRoles" :key="user.id" :user="user"/>
-          <OperationsPanel v-else-if="view==='operations'&&user.canManageRouting" :key="user.id" :user="user"/>
+          <OperationsPanel v-else-if="view==='operations'&&user.canManageRouting" :key="user.id"/>
           <AppointmentsPanel v-else-if="view==='appointments'&&user.canManageRoles" :key="user.id"/>
           <EngineerSchedulePanel v-else-if="view==='schedule'&&user.canManageRouting" :key="user.id"/>
           <template v-else-if="view==='notifications'">

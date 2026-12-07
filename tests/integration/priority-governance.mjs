@@ -55,16 +55,19 @@ const current=ok(await request('/admin/priority-policy','demo-admin-1')).current
 const config=structuredClone(current.config);config.criticalServices=['INC-BIZ'];config.reviewMinutes=7;
 const proposalBody={id:randomUUID(),expectedVersion:current.version,config,reason:'CI critical-service policy'};
 const proposal=ok(await request('/admin/priority-policy','demo-admin-1',proposalBody),201);
-assert.equal(ok(await request('/admin/priority-policy','demo-admin-1',proposalBody),201).id,proposal.id);
+const direct={...proposalBody,id:randomUUID()},apply='/admin/priority-policy/apply';
+assert.equal((await request(apply,'employee-1',direct)).status,403);
+const applied=ok(await request(apply,'demo-admin-1',direct),201);
+assert.deepEqual(ok(await request(apply,'demo-admin-1',direct),201),applied);
+assert.equal((await request(apply,'demo-admin-1',{...direct,reason:'Different reason'})).status,409);
 assert.equal((await request(`/admin/priority-policy/${proposal.id}/review`,'demo-admin-1',{expectedVersion:1,decision:'APPROVE',reason:'Self approval must fail'})).status,403);
-ok(await request(`/admin/priority-policy/${proposal.id}/review`,'demo-admin-2',{expectedVersion:1,decision:'APPROVE',reason:'Independent review'}),201);
+assert.equal((await request(`/admin/priority-policy/${proposal.id}/review`,'demo-admin-2',{expectedVersion:1,decision:'APPROVE',reason:'Legacy baseline is stale'})).status,409);
+ok(await request(`/admin/priority-policy/${proposal.id}/review`,'demo-admin-2',{expectedVersion:1,decision:'REJECT',reason:'Superseded by direct change'}),201);
 assert.equal((await get(t)).priorityPolicyVersion,current.version,'existing tickets keep their creation rule');
 const latest=ok(await request('/admin/priority-policy','demo-admin-1')).current;assert.equal(latest.version,current.version+1);assert.equal(latest.approved,true);
 const newTicket=ok(await request('/tickets','employee-1',{serviceCode:'INC-BIZ',formVersion:1,subject:'Critical interruption',description:'Critical business service interrupted without workaround',impact:'INDIVIDUAL',urgency:'HIGH',fields:{}}),201);
 assert.equal((await get(newTicket)).priority,'P1');
 const invalid=structuredClone(config);invalid.matrix.COMPANY.HIGH='P4';
-assert.equal((await request('/admin/priority-policy','demo-admin-1',{id:randomUUID(),expectedVersion:latest.version,config:invalid,reason:'Contradictory matrix'})).status,400);
-// Restore defaults through the same approved API so subsequent suites remain independent.
-const restore=ok(await request('/admin/priority-policy','demo-admin-1',{id:randomUUID(),expectedVersion:latest.version,config:current.config,reason:'Restore isolated CI defaults'}),201);
-ok(await request(`/admin/priority-policy/${restore.id}/review`,'demo-admin-2',{expectedVersion:1,decision:'APPROVE',reason:'Restore reviewed'}),201);
-console.log('Priority governance: permissions, independent review, replay, SLA preservation, generations, policy approval and snapshots passed');
+assert.equal((await request(apply,'demo-admin-1',{id:randomUUID(),expectedVersion:latest.version,config:invalid,reason:'Contradictory matrix'})).status,400);
+ok(await request(apply,'demo-admin-1',{id:randomUUID(),expectedVersion:latest.version,config:current.config,reason:'Restore isolated CI defaults'}),201);
+console.log('Priority governance: independent ticket review, administrator configuration, replay, SLA preservation and snapshots passed');

@@ -5,6 +5,7 @@ import { AuthService } from './auth.service.js';
 import { Database } from './database.service.js';
 import { IntakePolicyService } from './intake-policy.service.js';
 import { ROLE_AUTHORIZATION_LOCK, ROLE_EFFECTIVE_SQL } from './role-policy.js';
+import { applyAdminConfiguration, isAdminConfigurationChange } from './admin-configuration.js';
 type H = Record<string, string | undefined>;
 const auth = (h: H) => ({ devUser: h['x-dev-user'], cookie: h.cookie, csrf: h['x-csrf-token'] });
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -30,6 +31,16 @@ export class SlaCalendarController {
       const proposals = (await client.query("SELECT * FROM sla_calendar_proposals ORDER BY (status='PENDING') DESC,created_at DESC,id LIMIT 100")).rows;
       const history = (await client.query('SELECT * FROM sla_calendars ORDER BY version DESC LIMIT 100')).rows;
       return { current, proposals, history };
+    });
+  }
+  @Post('apply') async apply(@Headers() h: H, @Body() body: unknown) {
+    const actor = await this.identity.identity(auth(h), true);
+    if (!isAdminConfigurationChange(body) || !validServiceCalendar(body.config))
+      throw new BadRequestException({ code: 'INVALID_SERVICE_CALENDAR' });
+    await this.intake.requireGeneral(actor.id, body, 'sla-calendar');
+    return this.db.transaction(async client => {
+      await this.lock(client, actor.id);
+      return applyAdminConfiguration(client, 'calendar', actor.id, body);
     });
   }
   @Post() async propose(@Headers() h: H, @Body() body: unknown) {

@@ -49,14 +49,14 @@ async function publishStructure(config){const current=await readStructure();
   const p=await ok(request(structure,'demo-admin-1',{id:randomUUID(),expectedVersion:current.version,config,reason:'CI operations fixture'}));
   await ok(request(`${structure}/${p.id}/review`,'demo-admin-2',{expectedVersion:p.version,decision:'APPROVE',reason:'Independent CI review'}));
 }
-async function proposeOperations(config){const {current}=await readOperations();return ok(request(operations,'demo-admin-1',{
-  id:randomUUID(),expectedVersion:current.version,config,reason:'CI reviewed site and service SLA configuration'}));}
-async function publishOperations(config){const p=await proposeOperations(config);
-  const body={expectedVersion:p.version,decision:'APPROVE',reason:'Independent CI operations review'};
-  assert.equal((await request(`${operations}/${p.id}/review`,'demo-admin-1',body)).status,403);
-  const result=await ok(request(`${operations}/${p.id}/review`,'demo-admin-2',body));
-  assert.deepEqual(await ok(request(`${operations}/${p.id}/review`,'demo-admin-2',body)),result,'review retry is idempotent');
-  return (await readOperations()).current;
+async function publishOperations(config){
+  const {current}=await readOperations(),body={id:randomUUID(),expectedVersion:current.version,config,reason:'CI site and service SLA configuration'};
+  const result=await ok(request(`${operations}/apply`,'demo-admin-1',body));
+  assert.equal(result.version,current.version+1);
+  assert.deepEqual(await ok(request(`${operations}/apply`,'demo-admin-1',body)),result,'direct retry is idempotent');
+  const applied=(await readOperations()).current;
+  assert.equal(applied.version,result.version);
+  return applied;
 }
 const directoryEngineer=`ding:${createHash('sha256').update(JSON.stringify(['ci-corp','ops-engineer-a'])).digest('hex')}`;
 const person={requesterA:'ops-requester-a',requesterB:'ops-requester-b',engineerA:directoryEngineer,engineerB:'ops-engineer-b',
@@ -129,14 +129,15 @@ const ops={siteEnforced:true,sites:[{id:siteA,name:'Site A',enabled:true},{id:si
 assert.ok(validOperationsConfig(ops),'the final isolated fixture must satisfy the production configuration contract');
 assert.equal((await request(operations,person.engineerA)).status,403);
 let current=(await readOperations()).current;
-assert.equal((await request(operations,'demo-admin-1',{id:randomUUID(),expectedVersion:current.version,config:ops,reason:'Unsafe migration'})).data.code,
+assert.equal((await request(`${operations}/apply`,person.engineerA,{id:randomUUID(),expectedVersion:current.version,config:ops,reason:'Engineer cannot change operations'})).status,403);
+assert.equal((await request(`${operations}/apply`,'demo-admin-1',{id:randomUUID(),expectedVersion:current.version,config:ops,reason:'Unsafe migration'})).data.code,
   'SITE_LEGACY_TICKETS_REQUIRE_CLOSURE');
 // Prior test data is explicitly pre-migrated only in this disposable fixture. Production has no bypass.
 await sql(`UPDATE tickets SET service_routing_snapshot=service_routing_snapshot||${quote(JSON.stringify({site:{id:siteA,name:'CI prior fixture',configVersion:1}}))}::jsonb
   WHERE status NOT IN ('CLOSED','CANCELLED','REJECTED')`);
 current=await publishOperations(ops);
 assert.notEqual(await sql(`UPDATE operations_versions SET config='{}' WHERE version=${current.version}`,false),0);
-assert.equal((await request(operations,'demo-admin-1',{id:randomUUID(),expectedVersion:current.version,config:{...ops,siteEnforced:false},reason:'Disable isolation'})).data.code,
+assert.equal((await request(`${operations}/apply`,'demo-admin-1',{id:randomUUID(),expectedVersion:current.version,config:{...ops,siteEnforced:false},reason:'Disable isolation'})).data.code,
   'SITE_ISOLATION_CANNOT_BE_DISABLED');
 assert.equal((await create(person.unknown)).data.code,'EMPLOYEE_SITE_REQUIRED');
 assert.equal((await create(person.requesterA,{siteId:siteB})).status,400,'requester cannot supply a site');
@@ -237,4 +238,4 @@ a=await ok(action(a,person.requesterA,'ADD_INFO',{comment:'Device label provided
 a=await ok(action(a,person.backup,'RESOLVE',{comment:'Cable replaced and device verified',resolutionCategory:'FIX',evidence:'Requester witnessed normal operation'}));
 a=await ok(action(a,person.requesterA,'CONFIRM'));assert.equal(a.status,'CLOSED');
 assert.equal((await ok(request(`/tickets/${a.id}`,person.requesterA))).status,'CLOSED');
-console.log('Operations scope verified: trusted site, cross-site isolation, legacy activation guard, independent review, immutable SLA, same-position eligibility, scoped appointments, emergency revoke, concurrent takeover and requester closure');
+console.log('Operations scope verified: administrator configuration, trusted site, cross-site isolation, legacy activation guard, immutable SLA, scoped appointments, emergency revoke, concurrent takeover and requester closure');

@@ -1,10 +1,11 @@
 import {BadRequestException,Body,ConflictException,Controller,ForbiddenException,Get,Headers,NotFoundException,Param,Post} from '@nestjs/common';
-import {validPriorityPolicy} from '@itsm/contracts';
+import {validPriorityPolicy,type PriorityPolicy} from '@itsm/contracts';
 import type {PoolClient} from 'pg';
 import {AuthService} from './auth.service.js';
 import {Database} from './database.service.js';
 import {IntakePolicyService} from './intake-policy.service.js';
 import {ROLE_AUTHORIZATION_LOCK,ROLE_EFFECTIVE_SQL} from './role-policy.js';
+import {applyAdminConfiguration,isAdminConfigurationChange} from './admin-configuration.js';
 type H=Record<string,string|undefined>;
 const auth=(h:H)=>({devUser:h['x-dev-user'],cookie:h.cookie,csrf:h['x-csrf-token']});
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -30,6 +31,21 @@ export class PriorityPolicyController {
       return {current:current.rows[0],proposals:proposals.rows};
     });
   }
+  private async validateServices(client:PoolClient,config:PriorityPolicy){
+    if(!config.criticalServices.length)return;
+    const services=await client.query('SELECT code FROM service_catalog WHERE code=ANY($1::text[])',[config.criticalServices]);
+    if(services.rowCount!==config.criticalServices.length)throw new BadRequestException({code:'INVALID_PRIORITY_POLICY'});
+  }
+  @Post('apply') async apply(@Headers() h:H,@Body() body:unknown){
+    const actor=await this.identity.identity(auth(h),true);
+    if(!isAdminConfigurationChange(body)||!validPriorityPolicy(body.config))throw new BadRequestException({code:'INVALID_PRIORITY_POLICY'});
+    await this.intake.requireGeneral(actor.id,body,'priority-review');
+    const input={...body,config:body.config};
+    return this.db.transaction(async client=>{
+      await this.lock(client,actor.id);
+      return applyAdminConfiguration(client,'priority',actor.id,input,config=>this.validateServices(client,config));
+    });
+  }
   @Post() async propose(@Headers() h:H,@Body() body:unknown){
     const actor=await this.identity.identity(auth(h),true);
     if(!object(body)||Object.keys(body).some(k=>!['id','expectedVersion','config','reason','contentClass'].includes(k))
@@ -44,8 +60,7 @@ export class PriorityPolicyController {
         throw new ConflictException({code:'IDEMPOTENCY_KEY_REUSED'});return row;}
       const current=(await client.query('SELECT max(version) AS version FROM priority_policy_versions')).rows[0];
       if(current.version!==body.expectedVersion)throw new ConflictException({code:'VERSION_CONFLICT'});
-      if(config.criticalServices.length){const services=await client.query('SELECT code FROM service_catalog WHERE code=ANY($1::text[])',[config.criticalServices]);
-        if(services.rowCount!==config.criticalServices.length)throw new BadRequestException({code:'INVALID_PRIORITY_POLICY'});}
+      await this.validateServices(client,config);
       const inserted=await client.query(`INSERT INTO priority_policy_proposals(id,expected_version,config,proposed_by,reason)
         VALUES($1,$2,$3,$4,$5) RETURNING *`,[body.id,body.expectedVersion,JSON.stringify(config),actor.id,String(body.reason).trim()]);
       await client.query('INSERT INTO operational_audits(actor_id,action,target_id) VALUES($1,$2,$3)',[actor.id,'PRIORITY_POLICY_PROPOSED',body.id]);

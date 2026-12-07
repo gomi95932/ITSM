@@ -79,7 +79,7 @@ P1 主管确认默认 5 分钟后产生一次持久提醒。这不是首次响�
 
 ## 5. 配置、数据与接口
 
-后台“分级与时限”维护矩阵、四级时限、关键服务及 P1 提醒分钟数。独立审批记录原因、时间、版本、审批状态；过期版本不可覆盖。新配置影响新建工单和后续升级目标，原始时限保持。
+后台“分级与时限”维护矩阵、四级时限、关键服务及 P1 提醒分钟数。平台管理员填写原因后“保存并生效”，无需另一名管理员审批；统一操作日志记录变更人、时间、原因和前后版本。过期版本不可覆盖，旧待复核提案不会自动生效。已有工单保留其 SLA 快照；P1 工单主管确认和独立降级复核维持原规则。
 
 数据库迁移 `037_priority_governance.sql`：
 
@@ -92,8 +92,8 @@ P1 主管确认默认 5 分钟后产生一次持久提醒。这不是首次响�
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/v1/admin/priority-policy` | 当前规则及最近审批 |
-| `POST /api/v1/admin/priority-policy` | 提出配置，含 UUID、基线版本、原因 |
-| `POST /api/v1/admin/priority-policy/:id/review` | 独立批准/拒绝 |
+| `POST /api/v1/admin/priority-policy/apply` | 直接保存，含 UUID、基线版本、配置和原因 |
+| `POST /api/v1/admin/priority-policy` 与 `/:id/review` | 兼容旧提案流程，管理界面不再使用 |
 | `POST /api/v1/tickets/:id/priority` | APPLY 调级或 SUGGEST 建议，含事实、目标、原因、版本、幂等键 |
 | `POST /api/v1/tickets/:id/priority-review` | P1 候选独立确认或调整 |
 
