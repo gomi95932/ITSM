@@ -68,6 +68,7 @@ test('catalog grouping preserves service selection and the existing incident sub
   await page.getByRole('combobox',{name:'开发身份'}).selectOption('employee-1');
   await expect(page.getByRole('button',{name:'服务目录',exact:true})).toHaveCount(0);
   await selectEmployeeService(page,'INC-NET');
+  await expect(page.getByRole('combobox',{name:'二级分类',exact:true}).locator('option:checked')).toHaveText(subcategory);
   await expect(page.getByRole('combobox',{name:'服务类型',exact:true})).toHaveValue('INC-NET');
   await page.getByRole('textbox',{name:'问题标题'}).fill(`目录分组回归 ${suffix}`);
   await page.getByRole('textbox',{name:'详细情况'}).fill('办公室网络连接不稳定，请检查网络。');

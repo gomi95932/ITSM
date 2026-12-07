@@ -191,7 +191,7 @@ async function submit() {
     <form v-if="!review" class="request-form" @submit.prevent="check">
       <label v-if="delegations.length">申请人<select v-model="delegationId" aria-label="申请人"><option value="">本人</option><option v-for="item in delegations" :key="item.id" :value="item.id">{{item.requesterName}}（已授权代报）</option></select></label>
       <label>一级目录 <span class="required">*</span><select v-model="category" required aria-label="一级目录" @change="changeCategory"><option value="" disabled>请选择</option><option v-for="item in categories" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
-      <label v-if="systems.length">业务系统<select v-model="system" aria-label="业务系统" @change="changeSystem"><option value="">全部</option><option v-for="item in systems" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
+      <label v-if="systems.length">二级分类<select v-model="system" aria-label="二级分类" @change="changeSystem"><option value="">全部</option><option v-for="item in systems" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
       <label>服务类型 <span class="required">*</span><select v-model="serviceCode" required aria-label="服务类型" :disabled="!category"><option value="" disabled>请选择</option><option v-for="item in selectable" :key="item.code" :value="item.code">{{ item.navigation?.path.at(-1)?.name??item.name }}</option></select></label>
       <label>{{isRequest?'申请标题':'问题标题'}} <span class="required">*</span><input v-model="subject" required maxlength="200" :placeholder="isRequest?'例如：申请 WMS 出库查询权限':'例如：WMS 登录后无法打开出库页面'"/></label>
       <div>
