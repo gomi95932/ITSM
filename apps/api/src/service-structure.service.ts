@@ -63,12 +63,12 @@ export class ServiceStructureService {
     const appointees=[...new Set(current.config.appointments.map(a=>a.employeeId))];
     return {version:current.version,canApply:isAdmin,positions,items:current.config.appointments.filter(a=>positions.some(p=>p.id===a.positionId)),
       people:(await client.query(`SELECT id,name,groups FROM (
-        SELECT e.id,e.display_name AS name,ARRAY(SELECT group_id FROM group_memberships WHERE employee_id=e.id) AS groups
-        FROM employees e WHERE e.active AND ($2 OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.employee_id=e.id AND m.group_id=ANY($1::text[])))
-        ORDER BY e.display_name,e.id LIMIT 1000
+        (SELECT e.id,e.display_name AS name,ARRAY(SELECT group_id FROM group_memberships WHERE employee_id=e.id) AS groups
+          FROM employees e WHERE e.active AND ($2 OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.employee_id=e.id AND m.group_id=ANY($1::text[])))
+          LIMIT 1000)
         UNION
-        SELECT e.id,e.display_name AS name,ARRAY(SELECT group_id FROM group_memberships WHERE employee_id=e.id) AS groups
-        FROM employees e WHERE e.id=ANY($3::text[])
+        (SELECT e.id,e.display_name AS name,ARRAY(SELECT group_id FROM group_memberships WHERE employee_id=e.id) AS groups
+          FROM employees e WHERE e.id=ANY($3::text[]))
       ) t ORDER BY t.name,t.id`,[groups,isAdmin,appointees])).rows,
       proposals:(await client.query(`SELECT id,status,reason,review_reason AS "reviewReason",created_at AS "createdAt" FROM service_structure_proposals
         WHERE proposed_by=$1 ORDER BY created_at DESC LIMIT 50`,[actor.id])).rows};});}

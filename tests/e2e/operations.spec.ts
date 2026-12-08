@@ -34,6 +34,8 @@ for(const [viewport,width,height] of [['desktop',1440,1000],['mobile',390,844]] 
     await expect(page.getByLabel('结束时间',{exact:true})).toHaveCount(0);
     await expect(page.getByRole('button',{name:'保存并生效',exact:true})).toBeDisabled();
     await page.getByRole('combobox',{name:'岗位',exact:true}).selectOption(`position-${suffix}`);
+    await page.getByLabel('查找任职人员').fill('demo-admin-1');
+    await page.getByRole('button',{name:'搜索人员',exact:true}).click();
     await page.getByRole('combobox',{name:'人员',exact:true}).selectOption('demo-admin-1');
     await page.getByRole('textbox',{name:'变更或撤销原因'}).fill(`Admin self appointment ${viewport}`);
     await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
