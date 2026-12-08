@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,ref,toRaw,watch} from 'vue';
-import {Ban,Plus,RefreshCw,Send} from 'lucide-vue-next';
+import {Ban,LoaderCircle,Plus,RefreshCw,Search,Send} from 'lucide-vue-next';
 import type {ServiceStructure} from '@itsm/contracts';
 import {api,errorText} from '../api';
 import {createRequestKey} from '../request-key';
@@ -8,12 +8,14 @@ import {formatDate} from '../labels';
 import ContentBoundary from './ContentBoundary.vue';
 import OperationLogLink from './OperationLogLink.vue';
 type Appointment=ServiceStructure['appointments'][number];
-type Person={id:string;name:string;groups:string[]};
+type Person={id:string;name:string;groups:string[];dingLinked?:boolean};
 type Data={version:number;canApply:boolean;positions:ServiceStructure['positions'];items:Appointment[];people:Person[];proposals:{id:string;status:string;reason:string;reviewReason:string|null}[]};
 const data=ref<Data>(),busy=ref(false),error=ref(''),safe=ref(false),reason=ref('');
 const draft=ref<Appointment>(),requestId=ref(''),permanent=ref(true);
 const position=computed(()=>data.value?.positions.find(p=>p.id===draft.value?.positionId));
-const people=computed(()=>data.value?.people.filter(p=>data.value?.canApply||p.groups.includes(position.value?.groupId??''))??[]);
+const query=ref(''),searchResults=ref<Person[]>([]),peopleLoading=ref(false),peopleSearched=ref(false),peopleError=ref('');
+let peopleGeneration=0;
+const selectedPersonInResults=computed(()=>!draft.value?.employeeId||searchResults.value.some(p=>p.id===draft.value?.employeeId));
 watch([draft,reason,permanent],()=>{safe.value=false;requestId.value=createRequestKey();},{deep:true});
 const positionName=(id:string)=>data.value?.positions.find(p=>p.id===id)?.name??id;
 const personName=(id:string)=>data.value?.people.find(p=>p.id===id)?.name??id;
@@ -21,6 +23,12 @@ const statuses:Record<string,string>={PENDING:'待独立复核',APPROVED:'已批
 const local=(value:string|null)=>{if(value===null)return '';const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);};
 function date(event:Event,key:'validFrom'|'validTo'){const value=(event.target as HTMLInputElement).value;if(draft.value&&value)draft.value[key]=new Date(value).toISOString();safe.value=false;}
 async function load(){busy.value=true;error.value='';try{data.value=await api<Data>('/admin/service-structure/appointments');}catch(e){error.value=errorText(e);}finally{busy.value=false;}}
+async function search(){if(query.value.trim().length<2)return;const generation=++peopleGeneration;peopleLoading.value=true;peopleError.value='';peopleSearched.value=false;
+  try{const result=await api<{items:Person[];hasMore:boolean}>(`/admin/service-structure/people?q=${encodeURIComponent(query.value.trim())}`);
+    if(generation===peopleGeneration){searchResults.value=result.items;peopleSearched.value=true;}}
+  catch(e){if(generation===peopleGeneration){searchResults.value=[];peopleError.value=errorText(e);}}
+  finally{if(generation===peopleGeneration)peopleLoading.value=false;}}
+function searchOnEnter(){if(query.value.trim().length>=2)search();}
 function edit(item?:Appointment){draft.value=item?structuredClone(toRaw(item)):{id:createRequestKey(),positionId:data.value?.positions.find(p=>p.enabled)?.id??'',employeeId:'',duty:'PRIMARY',validFrom:new Date().toISOString(),validTo:null,enabled:true};permanent.value=draft.value.validTo===null;reason.value='';safe.value=false;requestId.value=createRequestKey();}
 async function save(){if(!draft.value||!data.value||!safe.value)return;
   const from=Date.parse(draft.value.validFrom),to=draft.value.validTo===null?NaN:Date.parse(draft.value.validTo);
@@ -43,7 +51,10 @@ onMounted(load);
     <p v-if="error" class="error-banner" role="alert">{{error}}</p>
     <form v-if="draft&&data" class="appointment-form" @submit.prevent="save"><fieldset :disabled="busy">
       <div class="form-grid"><label>岗位<select v-model="draft.positionId" required @change="draft.employeeId='';safe=false"><option v-for="p in data.positions.filter(p=>p.enabled)" :key="p.id" :value="p.id">{{p.name}}</option></select></label>
-      <label>人员<select v-model="draft.employeeId" required @change="safe=false"><option value="">请选择</option><option v-for="p in people" :key="p.id" :value="p.id">{{p.name}} · {{p.id}}</option></select></label>
+      <label>查找人员<div class="structure-search"><input v-model="query" aria-label="查找任职人员" maxlength="100" autocomplete="off" @keydown.enter="searchOnEnter"/><button type="button" class="icon-button" title="搜索人员" aria-label="搜索人员" :disabled="busy||peopleLoading||query.trim().length<2" @click="search"><LoaderCircle v-if="peopleLoading" class="spin" :size="17"/><Search v-else :size="17"/></button></div></label>
+      <label>人员<select v-model="draft.employeeId" required :disabled="peopleLoading" @change="safe=false"><option value="">请选择</option><option v-for="p in searchResults" :key="p.id" :value="p.id">{{p.name}} · {{p.id}}{{p.dingLinked?'':' · 未绑定钉钉'}}</option><option v-if="draft.employeeId&&!selectedPersonInResults" :value="draft.employeeId">{{personName(draft.employeeId)}}</option></select></label>
+      <p v-if="peopleError" class="structure-search-status danger-text" role="alert">{{peopleError}}</p>
+      <p v-else class="structure-search-status muted" role="status">{{peopleLoading?'正在查找人员…':peopleSearched?(searchResults.length?`找到 ${searchResults.length} 位人员`:'未找到匹配的在职人员，请核对姓名或人员同步状态。'):query.trim().length<2?'请输入至少 2 个字符的姓名或员工编号。':''}}</p>
       <label>值守角色<select v-model="draft.duty" @change="safe=false"><option value="PRIMARY">主责</option><option value="BACKUP">备岗</option></select></label>
       <label>开始时间<input type="datetime-local" :value="local(draft.validFrom)" required @change="date($event,'validFrom')"/></label>
       <label>任职期限<select v-model="permanent"><option :value="true">长期有效</option><option :value="false">指定截止日期</option></select></label>
@@ -57,5 +68,5 @@ onMounted(load);
   </section>
 </template>
 <style scoped>
-.section-heading,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.section-heading{justify-content:space-between}.appointment-form{border-block:1px solid #d9e0e8;padding:20px 0;margin:16px 0}fieldset{border:0;padding:0;min-width:0}.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}.check-row{display:flex;align-items:center;gap:8px}.check-row input{width:auto}.review-history{margin-top:24px}
+.section-heading,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.section-heading{justify-content:space-between}.appointment-form{border-block:1px solid #d9e0e8;padding:20px 0;margin:16px 0}fieldset{border:0;padding:0;min-width:0}.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}.check-row{display:flex;align-items:center;gap:8px}.check-row input{width:auto}.review-history{margin-top:24px}.structure-search{display:flex;gap:8px;align-items:center}.structure-search input{min-width:0}.structure-search button{flex:none}.structure-search-status{grid-column:1/-1;min-height:20px;margin:0;overflow-wrap:anywhere}
 </style>
