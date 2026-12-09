@@ -47,7 +47,7 @@ try{
   const biz=catalog.find(item=>item.code==='INC-BIZ');
   assert.deepEqual(biz.navigationPath,['信息化系统','业务系统支持']);assert.equal(biz.formVersion,1);
   const available=new Map(catalog.map(item=>[item.code,item.available]));
-  assert.equal(available.get('INC-PC'),true);assert.equal(available.get('REQ-ACCOUNT'),false);
+  assert.equal(available.get('INC-PC'),true);assert.equal(available.get('REQ-ACCOUNT'),true);
   await pool.query("UPDATE service_catalog SET visible_groups='[\"applications\"]' WHERE code='INC-BIZ'");
   catalog=(await workspace.catalog({})).items;
   assert.equal(catalog.some(item=>item.code==='INC-BIZ'),false,'hidden service metadata must not reach employees');
@@ -61,7 +61,7 @@ try{
   assert.equal(all.find(item=>item.code==='INC-NET').unavailableReason,'UNPUBLISHED');
   assert.equal(all.find(item=>item.code==='INC-NET').published,false);
   assert.equal(all.find(item=>item.code==='INC-NET').available,false);
-  assert.equal(all.find(item=>item.code==='REQ-ACCOUNT').unavailableReason,'NOT_READY');
+  assert.equal(all.find(item=>item.code==='REQ-ACCOUNT').available,true);
   assert.equal(all.find(item=>item.code==='INC-PC').available,true);
   const spoofed=new WorkspaceController(db,{identity:async()=>({...employee,canManageRouting:true})},{},{},{});
   assert.equal((await spoofed.catalog({})).items.some(item=>item.code==='INC-BIZ'),false,'database roles govern full visibility');

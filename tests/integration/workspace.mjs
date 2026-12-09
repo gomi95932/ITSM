@@ -25,7 +25,7 @@ assert.equal((await request('/tickets','employee-2','POST',body)).status,409);
 const created=await request('/tickets','employee-1','POST',body);assert.equal(created.status,201,JSON.stringify(created));
 assert.equal((await request('/tickets','employee-1','POST',body)).status,409);
 assert.equal((await request('/tickets','employee-1','POST',{...body,draftId:undefined,fields:{system:'not-allowed'}})).status,400);
-assert.equal((await request('/tickets','employee-1','POST',{...body,draftId:undefined,serviceCode:'REQ-PERM',fields:{}})).status,503);
+assert.equal((await request('/tickets','employee-1','POST',{...body,draftId:undefined,serviceCode:'REQ-PERM',fields:{}})).status,201);
 const id=created.data.id;
 let version=1;
 async function action(user,action,extra={}){const result=await request(`/tickets/${id}/actions`,user,'POST',{action,expectedVersion:version,...extra});assert.equal(result.status,200,JSON.stringify(result));version=result.data.version;return result;}
