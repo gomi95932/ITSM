@@ -11,7 +11,7 @@ type Step = { role: 'MANAGER' | 'SYSTEM_OWNER' | 'SECURITY_OWNER' | 'RESOURCE_OW
 type Publish = {
   contentClass: 'GENERAL'; expectedVersion: number; name: string; description: string;
   groupId: string; visibleGroups: string[]; fields: Field[];
-  approval: { templateId: string; steps: Step[] }; maxValidityDays: number;
+  approval: { templateId: string; steps: Step[] } | null; maxValidityDays: number | null;
 };
 type Unpublish = { contentClass: 'GENERAL'; expectedVersion: number; reason: string };
 type CatalogRow = { code: string; form_version: number; published: boolean; name: string; description: string;
@@ -41,12 +41,16 @@ export function validateRequestCatalogPublish(body: unknown): Publish {
       && (field.options === undefined || (Array.isArray(field.options) && field.options.length > 0 && field.options.length <= 30
         && field.options.every(option => text(option,100)) && unique(field.options))))
     || !unique(body.fields.map((field: Field) => field.key))
-    || !plain(body.approval) || !only(body.approval,['templateId','steps']) || !text(body.approval.templateId,256)
-    || !Number.isInteger(body.maxValidityDays) || (body.maxValidityDays as number) < 1 || (body.maxValidityDays as number) > 3650
-    || !Array.isArray(body.approval.steps) || !body.approval.steps.length || body.approval.steps.length > 5
-    || !body.approval.steps.every(step => plain(step) && only(step,['role','approverId']) && roles.has(step.role as Step['role'])
-      && (step.role === 'MANAGER' ? step.approverId === undefined : text(step.approverId,200))))
+    || (body.approval !== null && (!plain(body.approval) || !only(body.approval,['templateId','steps']) || !text(body.approval.templateId,256)
+      || !Number.isInteger(body.maxValidityDays) || (body.maxValidityDays as number) < 1 || (body.maxValidityDays as number) > 3650
+      || !Array.isArray(body.approval.steps) || !body.approval.steps.length || body.approval.steps.length > 5
+      || !body.approval.steps.every(step => plain(step) && only(step,['role','approverId']) && roles.has(step.role as Step['role'])
+        && (step.role === 'MANAGER' ? step.approverId === undefined : text(step.approverId,200))))))
     throw new BadRequestException({code:'INVALID_REQUEST_CATALOG'});
+  if (body.approval === null) {
+    if (body.maxValidityDays !== null) throw new BadRequestException({code:'INVALID_REQUEST_CATALOG'});
+    return { ...body, approval: null, maxValidityDays: null } as unknown as Publish;
+  }
   return body as unknown as Publish;
 }
 function validateUnpublish(body: unknown): Unpublish {
@@ -124,7 +128,7 @@ export class RequestCatalogService {
       const groups = [...input.visibleGroups,input.groupId];
       const foundGroups = await client.query('SELECT id FROM support_groups WHERE id=ANY($1::text[]) AND enabled',[groups]);
       if (foundGroups.rowCount !== new Set(groups).size) throw new BadRequestException({code:'CATALOG_GROUP_UNAVAILABLE'});
-      const ids = input.approval.steps.flatMap(step => step.approverId ? [step.approverId] : []);
+      const ids = input.approval ? input.approval.steps.flatMap(step => step.approverId ? [step.approverId] : []) : [];
       if (!unique(ids)) throw new BadRequestException({code:'DUPLICATE_APPROVER'});
       if (ids.length) {
         const approvers = await client.query('SELECT id FROM employees WHERE id=ANY($1::text[]) AND active FOR SHARE',[ids]);
@@ -133,7 +137,8 @@ export class RequestCatalogService {
       const version = current.form_version + 1;
       const snapshot = {code,formVersion:version,published:true,name:input.name.trim(),description:input.description.trim(),
         groupId:input.groupId,visibleGroups:input.visibleGroups,fields:input.fields,
-        approval:{templateId:input.approval.templateId.trim(),steps:input.approval.steps},maxValidityDays:input.maxValidityDays};
+        approval:input.approval?{templateId:input.approval.templateId.trim(),steps:input.approval.steps}:null,
+        maxValidityDays:input.approval?input.maxValidityDays:null};
       const before = await this.currentSnapshot(client,current);
       await client.query(`INSERT INTO request_catalog_versions(service_code,form_version,snapshot,published_by) VALUES ($1,$2,$3,$4)`,
         [code,version,JSON.stringify(snapshot),actor.id]);
