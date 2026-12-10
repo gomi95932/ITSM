@@ -138,7 +138,7 @@ assert.equal(draft.approval,null);
 assert.equal((await request('/tickets','employee-1',{serviceCode:draftCode,formVersion:1,subject:'Draft request',
   description:'Unpublished request must be blocked',impact:'INDIVIDUAL',urgency:'LOW',fields:{device:'LAB-01'}})).data.code,'SERVICE_UNAVAILABLE');
 assert.equal((await request(`${path}/preview`,'demo-admin-1',await body((await current()).config,
-  {...req,code:draftCode,expectedVersion:1,initialPublisherId:null,approval:null,maxValidityDays:null}))).data.code,'INVALID_REQUEST_CATALOG');
+  {...req,code:draftCode,expectedVersion:1,initialPublisherId:null,approval:null,maxValidityDays:null}))).data.code,'CATALOG_ROUTING_BUNDLE_REQUIRED');
 assert.equal(await sql(`SELECT count(*) FROM request_catalog_publishers WHERE service_code=${quote(reqCode)} AND employee_id='demo-admin-1'`),'1');
 assert.equal(await sql(`SELECT snapshot->'approval'->>'templateId' FROM request_catalog_versions WHERE service_code=${quote(reqCode)} AND form_version=1`),'CI-LAB-OA');
 const reqChange={...req,expectedVersion:1,initialPublisherId:null};
