@@ -44,7 +44,7 @@ async function grant(){
 }
 const catalog=await request('/catalog');assert.equal(catalog.data.items.find(i=>i.code==='GEN-OTHER')?.available,true);
 for(const code of ['INC-NONEXISTENT','INC-TRIAGE-OFF','INC-TRIAGE-HIDDEN'])assert.equal((await create(requester,{serviceCode:code})).status,400);
-assert.equal((await create(requester,{serviceCode:'REQ-ACCOUNT'})).status,503,'GEN must not unlock request fulfillment');
+assert.equal((await create(requester,{serviceCode:'REQ-ACCOUNT'})).status,201,'REQ without an approval policy routes directly');
 assert.equal((await create(requester,{requesterId:'employee-2'})).status,400);
 const cancelCreated=await create();assert.equal(cancelCreated.status,201,JSON.stringify(cancelCreated));
 assert.equal(await sql(`SELECT count(*) FROM ticket_responsibility_history WHERE ticket_id=${quote(cancelCreated.data.id)}

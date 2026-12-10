@@ -19,15 +19,15 @@ export function serviceCatalogChange(value:unknown):ServiceCatalogChange {
     ||new Set(value.visibleGroups).size!==value.visibleGroups.length||!Number.isSafeInteger(value.sortOrder)
     ||(value.sortOrder as number)<0||(value.sortOrder as number)>100000)invalid();
   const req=value.type==='REQ';
-  const pendingApproval=req&&!value.published&&value.approval===null&&value.maxValidityDays===null;
   if(!req&&(value.approval!==null||value.maxValidityDays!==null||value.initialPublisherId!==null))invalid();
   if(req&&((value.expectedVersion===0&&!validEmployeeId(value.initialPublisherId))||(value.expectedVersion!==0&&value.initialPublisherId!==null)))invalid();
-  // Both entry types use the same controlled field schema; REQ retains its existing approval validator.
+  // Both entry types use the same controlled field schema. REQ approval is optional; without it
+  // the service routes directly like an incident instead of entering the OA approval flow.
   const checked=validateRequestCatalogPublish({contentClass:'GENERAL',expectedVersion:Math.max(1,value.expectedVersion as number),
     name:value.name,description:value.description,groupId:value.groupId,visibleGroups:value.visibleGroups,fields:value.fields,
-    approval:req&&!pendingApproval?value.approval:{templateId:'NOT-APPLICABLE',steps:[{role:'MANAGER'}]},maxValidityDays:req&&!pendingApproval?value.maxValidityDays:1});
+    approval:req?value.approval:null,maxValidityDays:req?value.maxValidityDays:null});
   return {expectedVersion:value.expectedVersion as number,code:value.code,type:value.type as 'INC'|'REQ'|'GEN',name:checked.name.trim(),
     description:checked.description.trim(),published:value.published,groupId:checked.groupId,visibleGroups:[...checked.visibleGroups].sort(),
-    sortOrder:value.sortOrder as number,fields:checked.fields,approval:req&&!pendingApproval?checked.approval:null,
-    maxValidityDays:req&&!pendingApproval?checked.maxValidityDays:null,initialPublisherId:value.initialPublisherId as string|null};
+    sortOrder:value.sortOrder as number,fields:checked.fields,approval:req?checked.approval:null,
+    maxValidityDays:req?checked.maxValidityDays:null,initialPublisherId:value.initialPublisherId as string|null};
 }

@@ -22,6 +22,7 @@ function changeSystem(){serviceCode.value='';}
 watch(serviceCode,()=>{if(service.value){category.value=categoryId(service.value);system.value=systemId(service.value);}});
 const requestedValidityDays=ref<number | ''>('');
 const isRequest=computed(()=>service.value?.type==='REQ');
+const requestNeedsApproval=computed(()=>isRequest.value&&service.value?.maxValidityDays!=null);
 const attachmentConfig=ref<{configured:boolean;maxBytes:number}>();
 const attachments=ref<{id:string;file:File;state:'ready'|'uploaded'|'failed'|'blocked';message?:string}[]>([]);
 const attachmentError=ref('');
@@ -153,7 +154,7 @@ function check() {
   if(!service.value?.available || !subject.value.trim() || !description.value.trim() || !impact.value || !urgency.value || service.value.fields.some(field=>field.required&&!fields.value[field.key]?.trim())) {
     error.value='请补全必填信息。';return;
   }
-  if(isRequest.value&&(!Number.isInteger(requestedValidityDays.value)||Number(requestedValidityDays.value)<1
+  if(requestNeedsApproval.value&&(!Number.isInteger(requestedValidityDays.value)||Number(requestedValidityDays.value)<1
     ||Number(requestedValidityDays.value)>(service.value.maxValidityDays??0))){error.value='请填写服务允许范围内的申请有效天数。';return;}
   review.value=true;
 }
@@ -161,7 +162,7 @@ async function submit() {
   if(!review.value || !contentSafe.value || busy.value || !service.value || !impact.value || !urgency.value)return;
   busy.value=true;error.value='';
   const allowed=Object.fromEntries(Object.entries(fields.value).filter(([key])=>service.value!.fields.some(field=>field.key===key)));
-  const body:CreateTicketInput={contentClass:'GENERAL',serviceCode:serviceCode.value,formVersion:service.value.formVersion,subject:subject.value,description:description.value,impact:impact.value,urgency:urgency.value,fields:allowed,...(isRequest.value?{requestedValidityDays:Number(requestedValidityDays.value)}:{}),...(draftId.value?{draftId:draftId.value}:{}),...(delegationId.value?{delegationId:delegationId.value}:{})};
+  const body:CreateTicketInput={contentClass:'GENERAL',serviceCode:serviceCode.value,formVersion:service.value.formVersion,subject:subject.value,description:description.value,impact:impact.value,urgency:urgency.value,fields:allowed,...(requestNeedsApproval.value?{requestedValidityDays:Number(requestedValidityDays.value)}:{}),...(draftId.value?{draftId:draftId.value}:{}),...(delegationId.value?{delegationId:delegationId.value}:{})};
   try{
     const result=createdTicket.value??await api<TicketReceipt>('/tickets',{method:'POST',body,key:requestKey.value});
     createdTicket.value=result;
@@ -208,7 +209,7 @@ async function submit() {
       <div class="form-grid"><label>影响范围 <span class="required">*</span><select v-model="impact" required aria-label="影响范围"><option value="" disabled>请选择</option><option value="INDIVIDUAL">仅我一人</option><option value="DEPARTMENT">部门 / 多人</option><option value="COMPANY">全公司 / 核心生产</option></select></label><label>紧急程度 <span class="required">*</span><select v-model="urgency" required aria-label="紧急程度"><option value="" disabled>请选择</option><option value="LOW">可正常工作，部分受影响</option><option value="MEDIUM">工作明显受影响</option><option value="HIGH">工作中断，暂无替代方式</option></select></label></div>
       <div v-if="priorityEvidence&&description===evidenceText" class="detail-section"><strong>分级待核对</strong><p v-if="priorityEvidence.impactQuote">{{priorityEvidence.impact==='COMPANY'?'全公司 / 核心生产':priorityEvidence.impact==='DEPARTMENT'?'部门 / 多人':'单人'}} · 依据：{{priorityEvidence.impactQuote}}</p><p v-if="priorityEvidence.urgencyQuote">{{priorityEvidence.urgency==='HIGH'?'工作中断':priorityEvidence.urgency==='MEDIUM'?'明显影响':'可计划'}} · 依据：{{priorityEvidence.urgencyQuote}}</p><p v-if="!priorityEvidence.impact||!priorityEvidence.urgency" class="muted">影响范围或中断情况仍需补充。</p><button type="button" class="secondary" :disabled="!priorityEvidence.impact&&!priorityEvidence.urgency" @click="adoptPriorityEvidence"><Check :size="16"/>确认采用建议</button></div>
       <label v-for="field in service?.fields ?? []" :key="field.key">{{field.label}} <span v-if="field.required" class="required">*</span><select v-if="field.options" v-model="fields[field.key]" :required="field.required" :aria-label="field.label"><option value="">请选择</option><option v-for="option in field.options" :key="option">{{option}}</option></select><input v-else v-model="fields[field.key]" :required="field.required" :aria-label="field.label" maxlength="500"/></label>
-      <label v-if="isRequest">申请有效天数 <span class="required">*</span><input v-model.number="requestedValidityDays" type="number" min="1" :max="service?.maxValidityDays??1" step="1" required aria-label="申请有效天数"/></label>
+      <label v-if="requestNeedsApproval">申请有效天数 <span class="required">*</span><input v-model.number="requestedValidityDays" type="number" min="1" :max="service?.maxValidityDays??1" step="1" required aria-label="申请有效天数"/></label>
       </template>
       <p v-if="error" role="alert" class="error-banner">{{error}}</p>
       <ContentBoundary v-model="contentSafe" :show-declaration="!!category"/>
@@ -221,13 +222,13 @@ async function submit() {
         <dt>影响范围</dt><dd>{{({INDIVIDUAL:'仅我一人',DEPARTMENT:'部门 / 多人',COMPANY:'全公司 / 核心生产'})[impact || 'INDIVIDUAL']}}</dd>
         <dt>紧急程度</dt><dd>{{({LOW:'可正常工作，部分受影响',MEDIUM:'工作明显受影响',HIGH:'工作中断，暂无替代方式'})[urgency || 'LOW']}}</dd>
         <template v-for="field in service?.fields ?? []" :key="field.key"><dt>{{field.label}}</dt><dd>{{fields[field.key] || '未填写'}}</dd></template>
-        <template v-if="isRequest"><dt>申请有效天数</dt><dd>{{requestedValidityDays}} 天</dd></template>
+        <template v-if="requestNeedsApproval"><dt>申请有效天数</dt><dd>{{requestedValidityDays}} 天</dd></template>
       </dl>
       <ul v-if="attachments.length" class="draft-attachments" aria-label="待提交附件">
         <li v-for="item in attachments" :key="item.id"><span>{{item.file.name}}</span><span :class="{'danger-text':item.state==='failed'||item.state==='blocked'}">{{item.message??'待上传'}}</span></li>
       </ul>
       <p v-if="createdTicket" role="status">{{createdTicket.number}}{{busy?' · 正在上传附件':''}}</p>
-      <p v-else class="muted">{{isRequest?'提交后进入审批，审批通过后安排交付。':'提交后由服务台受理。'}}</p>
+      <p v-else class="muted">{{requestNeedsApproval?'提交后进入审批，审批通过后安排交付。':'提交后由服务台受理。'}}</p>
       <p v-if="error" role="alert" class="error-banner">{{error}}</p>
       <div class="form-footer"><button class="secondary" :disabled="busy" @click="createdTicket?exitForm():review=false">{{createdTicket?'查看已提交工单':'返回修改'}}</button><button v-if="!createdTicket||pendingAttachments" class="primary" :disabled="busy" @click="submit"><LoaderCircle v-if="busy" :size="17" class="spin"/><Check v-else :size="17"/> {{createdTicket?(busy?'正在上传附件':'重试未上传附件'):'确认提交'}}</button></div>
     </div>

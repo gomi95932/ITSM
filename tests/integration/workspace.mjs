@@ -12,7 +12,8 @@ assert.equal((await request('/auth/me','')).status,401);
 assert.equal((await request('/auth/dingtalk','employee-1','POST',{code:'invalid123'})).status,401);
 assert.deepEqual(
   (await request('/catalog')).data.items.filter(item=>item.available).map(item=>item.code).sort(),
-  ['GEN-OTHER','INC-BIZ','INC-MAIL','INC-NET','INC-PC']
+  ['GEN-OTHER','INC-BIZ','INC-MAIL','INC-NET','INC-PC',
+   'REQ-ACCOUNT','REQ-AI','REQ-DEVICE','REQ-GPU','REQ-PERM','REQ-SHARE','REQ-SOFT','REQ-VPN']
 );
 assert.equal((await request('/support-groups')).status,404);
 assert.equal((await request('/notifications')).status,404);
@@ -25,7 +26,7 @@ assert.equal((await request('/tickets','employee-2','POST',body)).status,409);
 const created=await request('/tickets','employee-1','POST',body);assert.equal(created.status,201,JSON.stringify(created));
 assert.equal((await request('/tickets','employee-1','POST',body)).status,409);
 assert.equal((await request('/tickets','employee-1','POST',{...body,draftId:undefined,fields:{system:'not-allowed'}})).status,400);
-assert.equal((await request('/tickets','employee-1','POST',{...body,draftId:undefined,serviceCode:'REQ-PERM',fields:{}})).status,503);
+assert.equal((await request('/tickets','employee-1','POST',{...body,draftId:undefined,serviceCode:'REQ-PERM',fields:{}})).status,201);
 const id=created.data.id;
 let version=1;
 async function action(user,action,extra={}){const result=await request(`/tickets/${id}/actions`,user,'POST',{action,expectedVersion:version,...extra});assert.equal(result.status,200,JSON.stringify(result));version=result.data.version;return result;}

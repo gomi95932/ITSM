@@ -46,11 +46,11 @@ test('a new request catalog can appoint a synchronized directory employee as its
   assert.throws(()=>serviceCatalogChange({...value,initialPublisherId:'ding:abc'}));
   assert.throws(()=>serviceCatalogChange({...value,groupId:initialPublisherId}));
 });
-test('unpublished REQ can defer approval setup while publishing still requires a complete policy',()=>{
+test('REQ can publish without an approval policy and must keep validity null without one',()=>{
   const draft={...fixture(),type:'REQ',code:'REQ-DRAFT',published:false,initialPublisherId:'admin-a'};
   assert.equal(serviceCatalogChange(draft).approval,null);
   assert.equal(serviceCatalogChange(draft).maxValidityDays,null);
-  assert.throws(()=>serviceCatalogChange({...draft,published:true}));
+  assert.equal(serviceCatalogChange({...draft,published:true}).approval,null);
   assert.throws(()=>serviceCatalogChange({...draft,maxValidityDays:30}));
   assert.throws(()=>serviceCatalogChange({...draft,fields:[{key:'invalid field',label:'字段',required:true}]}));
 });

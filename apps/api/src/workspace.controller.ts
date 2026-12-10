@@ -46,8 +46,9 @@ export class WorkspaceController {
     const tree=await currentCatalogTree(client);
     const items=result.rows.filter(r=>r.is_admin||!directoryState(tree,r.code,r.mapped_system_id).reason).map<CatalogItem>(r => {
       const directory=directoryState(tree,r.code,r.mapped_system_id);
-      const ready=['INC','GEN'].includes(r.type)||(r.type==='REQ'&&!!r.snapshot?.approval?.steps?.length
-        &&!!requestIntakePolicy(process.env,r.code,r.form_version));
+      const ready=['INC','GEN'].includes(r.type)||(r.type==='REQ'&&(
+        !r.snapshot?.approval?.steps?.length
+        || !!requestIntakePolicy(process.env,r.code,r.form_version)));
       const unavailableReason=!r.published?'UNPUBLISHED':directory.reason??(!r.scope_visible?'OUT_OF_SCOPE':!ready?'NOT_READY':undefined);
       return {code:r.code,name:r.name || r.code,description:r.description,type:r.type,formVersion:r.form_version,fields:r.field_schema,
         navigation:directory.navigation,navigationPath:tree?directory.navigation?.path.map(n=>n.name)??[]:r.navigation_path??initialCatalogPath(r.code,r.system_name),navigationOrder:r.navigation_order??r.sort_order,

@@ -22,9 +22,6 @@ function edit(item?:ServiceCatalogAdminItem){
     published:item.published,groupId:item.groupId,visibleGroups:[...item.visibleGroups],sortOrder:item.sortOrder,fields:copy(item.fields),
     approval:copy(item.approval),maxValidityDays:item.maxValidityDays,initialPublisherId:null}:blank();
   if(props.change&&(!item||props.change.code===item.code)){form.value=copy(props.change);initialPublisherConfirmed.value=!!form.value.initialPublisherId;}
-  if(form.value.type==='REQ'&&form.value.published){
-    form.value.approval??={templateId:'',steps:[{role:'MANAGER'}]};form.value.maxValidityDays??=30;
-  }
   const mapping=props.config.mappings.find(m=>m.serviceCode===form.value.code);
   route.value=mapping?{domainId:mapping.domainId,systemId:mapping.systemId??'',primaryPositionId:mapping.primaryPositionId,collaboratingPositionIds:[...mapping.collaboratingPositionIds]}:
     {domainId:'',systemId:'',primaryPositionId:'',collaboratingPositionIds:[]};
@@ -32,8 +29,8 @@ function edit(item?:ServiceCatalogAdminItem){
 }
 function changeType(){
   form.value.code=`${form.value.type}-`;
-  form.value.approval=form.value.type==='REQ'?{templateId:'',steps:[{role:'MANAGER'}]}:null;
-  form.value.maxValidityDays=form.value.type==='REQ'?30:null;
+  form.value.approval=null;
+  form.value.maxValidityDays=null;
   form.value.initialPublisherId=null;initialPublisherConfirmed.value=false;
 }
 function editDraft(){
@@ -43,9 +40,6 @@ function editDraft(){
 function configureApproval(enabled:boolean){
   form.value.approval=enabled?{templateId:'',steps:[{role:'MANAGER'}]}:null;
   form.value.maxValidityDays=enabled?30:null;
-}
-function changePublication(){
-  if(form.value.type==='REQ'&&form.value.published&&!form.value.approval)configureApproval(true);
 }
 function save(){
   if(props.busy)return;
@@ -84,7 +78,7 @@ function setOptions(index:number,event:Event){
           <label>责任域<select v-model="route.domainId" :required="mappingRequired"><option value="">请选择</option><option v-for="d in config.domains" :key="d.id" :value="d.id">{{d.name}}{{d.enabled?'':'（停用）'}}</option></select></label>
           <label>关联业务系统<select v-model="route.systemId"><option value="">无关联</option><option v-for="s in config.systems.filter(s=>s.domainId===route.domainId)" :key="s.id" :value="s.id">{{s.name}}</option></select></label>
           <label>主办岗位<select v-model="route.primaryPositionId" :required="mappingRequired"><option value="">请选择</option><option v-for="p in positions" :key="p.id" :value="p.id">{{p.name}}{{p.enabled?'':'（停用）'}}</option></select></label>
-          <label class="structure-toggle"><input v-model="form.published" type="checkbox" @change="changePublication"/>发布服务项</label>
+          <label class="structure-toggle"><input v-model="form.published" type="checkbox"/>发布服务项</label>
         </div>
         <fieldset><legend>可见支持组（未选择为全体员工）</legend><div class="choice-list"><label v-for="g in options.groups" :key="g.id" class="structure-toggle"><input v-model="form.visibleGroups" type="checkbox" :value="g.id"/>{{g.name}}</label></div></fieldset>
         <fieldset><legend>协办岗位</legend><div class="choice-list"><label v-for="p in config.positions.filter(p=>p.id!==route.primaryPositionId)" :key="p.id" class="structure-toggle"><input v-model="route.collaboratingPositionIds" type="checkbox" :value="p.id"/>{{p.name}}</label></div></fieldset>
@@ -97,8 +91,8 @@ function setOptions(index:number,event:Event){
           </div>
           <button type="button" :disabled="form.fields.length>=30" @click="form.fields.push({key:'',label:'',required:false})"><Plus :size="16"/>新增字段</button>
         </fieldset>
-        <fieldset v-if="form.type==='REQ'"><legend>审批策略</legend>
-          <label v-if="!form.published" class="structure-toggle"><input type="checkbox" :checked="!!form.approval" @change="configureApproval(($event.target as HTMLInputElement).checked)"/>配置审批策略</label>
+        <fieldset v-if="form.type==='REQ'"><legend>审批策略（可不配置）</legend>
+          <label class="structure-toggle"><input type="checkbox" :checked="!!form.approval" @change="configureApproval(($event.target as HTMLInputElement).checked)"/>配置 OA 审批策略</label>
           <template v-if="form.approval">
           <div class="form-grid"><label>OA 审批模板<input v-model="form.approval!.templateId" required maxlength="256"/></label><label>最大有效天数<input v-model.number="form.maxValidityDays" type="number" min="1" max="3650" step="1" required/></label></div>
           <div v-for="(step,index) in form.approval!.steps" :key="index" class="approval-row">

@@ -159,16 +159,18 @@ export class TicketsService {
     }))throw new BadRequestException({code:'INVALID_SERVICE_FIELDS'});
     if(service.type==='REQ'){
       if(!creating)throw new ConflictException({code:'REQUEST_CLASSIFICATION_NOT_ALLOWED'});
-      service.intakePolicy=requestIntakePolicy(process.env,code,version);
-      if(!service.intakePolicy)throw new ServiceUnavailableException({code:'REQUEST_APPROVAL_POLICY_NOT_CONFIGURED'});
       const revision=await client.query('SELECT snapshot FROM request_catalog_versions WHERE service_code=$1 AND form_version=$2',[code,version]);
       const snapshot=revision.rows[0]?.snapshot;
-      if(!snapshot?.approval?.steps?.length || !Number.isInteger(snapshot.maxValidityDays)
-        || snapshot.maxValidityDays<1 || snapshot.maxValidityDays>3650
-        || canonical(snapshot)!==canonical({code,formVersion:version,published:true,name:service.name,description:service.description,
-          groupId:service.group_id,visibleGroups:service.visible_groups,fields:service.field_schema,
-          approval:snapshot.approval,maxValidityDays:snapshot.maxValidityDays}))
-        throw new ServiceUnavailableException({code:'REQUEST_APPROVAL_POLICY_NOT_CONFIGURED'});
+      if(snapshot?.approval?.steps?.length){
+        service.intakePolicy=requestIntakePolicy(process.env,code,version);
+        if(!service.intakePolicy)throw new ServiceUnavailableException({code:'REQUEST_APPROVAL_POLICY_NOT_CONFIGURED'});
+        if(!Number.isInteger(snapshot.maxValidityDays)
+          || snapshot.maxValidityDays<1 || snapshot.maxValidityDays>3650
+          || canonical(snapshot)!==canonical({code,formVersion:version,published:true,name:service.name,description:service.description,
+            groupId:service.group_id,visibleGroups:service.visible_groups,fields:service.field_schema,
+            approval:snapshot.approval,maxValidityDays:snapshot.maxValidityDays}))
+          throw new ServiceUnavailableException({code:'REQUEST_APPROVAL_POLICY_NOT_CONFIGURED'});
+      }
       service.catalogSnapshot=snapshot;
     }else if(!['INC','GEN'].includes(service.type))throw new ServiceUnavailableException({code:'REQUEST_APPROVAL_POLICY_NOT_CONFIGURED'});
     const route=await client.query(`SELECT r.*,p."groupId",v.config FROM service_position_routes r
@@ -273,7 +275,8 @@ export class TicketsService {
       }
       const service=await this.catalogFor(client,actor.id,requester,body.serviceCode,body.formVersion,body.fields,true);
       const request=service.type==='REQ';
-      if(request ? !Number.isInteger(body.requestedValidityDays)||Number(body.requestedValidityDays)>service.catalogSnapshot.maxValidityDays
+      const requestNeedsApproval=request&&!!(service.catalogSnapshot?.approval?.steps?.length);
+      if(requestNeedsApproval ? !Number.isInteger(body.requestedValidityDays)||Number(body.requestedValidityDays)>service.catalogSnapshot.maxValidityDays
         : body.requestedValidityDays!==undefined)throw new BadRequestException({code:'INVALID_REQUEST_VALIDITY'});
       const numberResult = await client.query<{ n: string }>("SELECT nextval('ticket_number_seq')::text AS n");
       const number = `ITSM-${numberResult.rows[0].n.padStart(8, '0')}`;
@@ -281,13 +284,13 @@ export class TicketsService {
       const computedPriority=evaluatePriority(policy.config,body.impact,body.urgency,body.serviceCode);
       const created = await client.query<TicketRow>(`INSERT INTO tickets(number,requester_id,owner_group_id,service_code,service_type,form_version,subject,description,fields,impact,urgency,priority,status,priority_review_state,priority_candidate_at,submitted_by_id,delegation_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$15,CASE WHEN $12='P1' THEN 'PENDING' ELSE 'NOT_REQUIRED' END,CASE WHEN $12='P1' THEN now() ELSE NULL END,$13,$14) RETURNING *`,
-        [number, requester, service.group_id, body.serviceCode, service.type, body.formVersion, body.subject.trim(), body.description.trim(), JSON.stringify(body.fields), body.impact, body.urgency, computedPriority,actor.id,body.delegationId??null,request?'WAITING_APPROVAL':'QUEUED']);
+        [number, requester, service.group_id, body.serviceCode, service.type, body.formVersion, body.subject.trim(), body.description.trim(), JSON.stringify(body.fields), body.impact, body.urgency, computedPriority,actor.id,body.delegationId??null,requestNeedsApproval?'WAITING_APPROVAL':'QUEUED']);
       const ticket = created.rows[0];
       await client.query('UPDATE tickets SET priority_policy_snapshot=$2 WHERE id=$1',[ticket.id,JSON.stringify(policy)]);
       if (body.draftId) await client.query('UPDATE voice_drafts SET ticket_id=$2 WHERE id=$1',[body.draftId,ticket.id]);
       await client.query('UPDATE tickets SET catalog_snapshot=$2,original_catalog_snapshot=$2,original_fields=fields,service_routing_snapshot=$3,navigation_snapshot=$4,original_navigation_snapshot=$4 WHERE id=$1', [ticket.id,JSON.stringify(service.catalogSnapshot??{ code: body.serviceCode, name: service.name, formVersion: service.form_version, fields: service.field_schema }),JSON.stringify(service.routingSnapshot),JSON.stringify(service.navigationSnapshot)]);
       await this.sla.start(client,ticket.id,ticket.priority);
-      if(request){
+      if(requestNeedsApproval){
         const deadline=await client.query<{expires:Date}>('SELECT now()+($1 * interval \'1 minute\') AS expires',[service.intakePolicy.approvalTimeoutMinutes]);
         try{await enqueueRequestApproval(client,{ticketId:ticket.id,corpId:service.intakePolicy.corpId,
           expiresAt:deadline.rows[0].expires,requestedValidityDays:body.requestedValidityDays!});}
