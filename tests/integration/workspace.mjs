@@ -12,7 +12,8 @@ assert.equal((await request('/auth/me','')).status,401);
 assert.equal((await request('/auth/dingtalk','employee-1','POST',{code:'invalid123'})).status,401);
 assert.deepEqual(
   (await request('/catalog')).data.items.filter(item=>item.available).map(item=>item.code).sort(),
-  ['GEN-OTHER','INC-BIZ','INC-MAIL','INC-NET','INC-PC']
+  ['GEN-OTHER','INC-BIZ','INC-MAIL','INC-NET','INC-PC',
+   'REQ-ACCOUNT','REQ-AI','REQ-DEVICE','REQ-GPU','REQ-PERM','REQ-SHARE','REQ-SOFT','REQ-VPN']
 );
 assert.equal((await request('/support-groups')).status,404);
 assert.equal((await request('/notifications')).status,404);
