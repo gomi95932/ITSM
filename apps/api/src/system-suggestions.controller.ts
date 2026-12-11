@@ -28,15 +28,17 @@ export class SystemSuggestionsController {
 
   @Get() async list(@Headers() h:HeadersMap,@Query('page') rawPage?:string) {
     const actor=await this.identity(h);
-    if(!await canAdministerTickets(this.db.pool,actor.id))throw new NotFoundException();
+    const isAdmin=await canAdministerTickets(this.db.pool,actor.id);
     const page=Number(rawPage??1);
     if(!Number.isSafeInteger(page)||page<1||page>100000)throw new BadRequestException();
-    const result=await this.db.pool.query(`SELECT s.id,s.subject,s.description,s.created_at AS "createdAt",s.outcome,
+    const select=`SELECT s.id,s.subject,s.description,s.created_at AS "createdAt",s.outcome,
       s.handled_at AS "handledAt",author.display_name AS "submittedBy",handler.display_name AS "handledBy"
       FROM system_suggestions s JOIN employees author ON author.id=s.submitted_by
-      LEFT JOIN employees handler ON handler.id=s.handled_by
-      ORDER BY s.created_at DESC,s.id DESC LIMIT 21 OFFSET $1`,[(page-1)*20]);
-    return {items:result.rows.slice(0,20),hasMore:result.rows.length>20};
+      LEFT JOIN employees handler ON handler.id=s.handled_by`;
+    const result=isAdmin
+      ? await this.db.pool.query(`${select} ORDER BY s.created_at DESC,s.id DESC LIMIT 21 OFFSET $1`,[(page-1)*20])
+      : await this.db.pool.query(`${select} WHERE s.submitted_by=$1 ORDER BY s.created_at DESC,s.id DESC LIMIT 21 OFFSET $2`,[actor.id,(page-1)*20]);
+    return {items:result.rows.slice(0,20),hasMore:result.rows.length>20,isAdmin};
   }
 
   @Post() async create(@Headers() h:HeadersMap,@Body() body:unknown) {
@@ -46,7 +48,8 @@ export class SystemSuggestionsController {
       ||typeof input.description!=='string'||!input.description.trim()||input.description.length>2000)
       throw new BadRequestException({code:'INVALID_SYSTEM_SUGGESTION'});
     const id=input.id,subject=input.subject.trim(),description=input.description.trim();
-    return this.write(actor,input,async client=>{
+    await this.intake.requireGeneral(actor.id,input,'system-suggestion');
+    return this.db.transaction(async client=>{
       const inserted=await client.query(`INSERT INTO system_suggestions(id,submitted_by,subject,description)
         VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING RETURNING id`,[id,actor.id,subject,description]);
       if(inserted.rowCount) {

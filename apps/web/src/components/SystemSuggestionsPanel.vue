@@ -12,7 +12,7 @@ type Suggestion = {
 };
 const base='/admin/system-suggestions';
 const items=ref<Suggestion[]>([]),error=ref(''),notice=ref(''),busy=ref(false),loading=ref(false);
-const page=ref(1),hasMore=ref(false);
+const page=ref(1),hasMore=ref(false),isAdmin=ref(false);
 const creating=ref(false),subject=ref(''),description=ref(''),contentSafe=ref(false),id=ref(createRequestKey());
 const selected=ref(''),outcome=ref(''),outcomeSafe=ref(false);
 watch([subject,description],()=>{id.value=createRequestKey();contentSafe.value=false;});
@@ -21,8 +21,8 @@ watch(outcome,()=>{outcomeSafe.value=false;});
 async function load(next=page.value) {
   loading.value=true;error.value='';
   try {
-    const data=await api<{items:Suggestion[];hasMore:boolean}>(`${base}?page=${next}`);
-    items.value=data.items;hasMore.value=data.hasMore;page.value=next;
+    const data=await api<{items:Suggestion[];hasMore:boolean;isAdmin:boolean}>(`${base}?page=${next}`);
+    items.value=data.items;hasMore.value=data.hasMore;isAdmin.value=!!data.isAdmin;page.value=next;
   } catch(e) {error.value=errorText(e);}
   finally {loading.value=false;}
 }
@@ -74,7 +74,7 @@ async function complete(item:Suggestion) {
         <p class="muted">处理人 {{item.handledBy}} · {{formatDate(item.handledAt)}}</p>
         <p class="multiline">{{item.outcome}}</p>
       </template>
-      <button v-else-if="selected!==item.id" class="secondary" :disabled="busy" @click="select(item.id)">记录处理结果</button>
+      <button v-else-if="isAdmin&&selected!==item.id" class="secondary" :disabled="busy" @click="select(item.id)">记录处理结果</button>
       <form v-else class="action-form" @submit.prevent="complete(item)">
         <label>处理结果<textarea v-model="outcome" required maxlength="1000" rows="3" :disabled="busy"/></label>
         <ContentBoundary v-model="outcomeSafe"/>
