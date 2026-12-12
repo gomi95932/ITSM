@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { Pool } from 'pg';
 
 const [operation,database]=process.argv.slice(1),root='/var/lib/itsm/attachments';
-const keyPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.blob$/;
+const keyPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?:\.suggestion)?\.blob$/;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const summary=items=>hash(JSON.stringify([...items].sort((a,b)=>a.key.localeCompare(b.key))));
 const emit=async value=>{if(!process.stdout.write(`${JSON.stringify(value)}\n`))await once(process.stdout,'drain');};
@@ -61,14 +61,16 @@ if(operation==='create'){
       inventory.set(item.key,{key:item.key,size:item.size,sha256:item.sha256});
     }
     if(!header||!completed)throw new Error('INCOMPLETE_ATTACHMENT_ARCHIVE');
-    const present=(await db.query("SELECT to_regclass('public.attachments') IS NOT NULL AS present")).rows[0].present;
-    if(present){
+    // Older snapshots may predate either table. Each has its own object namespace.
+    for(const [table,suffix] of [['attachments','.blob'],['suggestion_attachments','.suggestion.blob']]){
+      const present=(await db.query('SELECT to_regclass($1) IS NOT NULL AS present',[`public.${table}`])).rows[0].present;
+      if(!present)continue;
       let after='00000000-0000-0000-0000-000000000000';
       while(true){
-        const rows=(await db.query('SELECT id,object_key,size,sha256,scan_status FROM attachments WHERE id>$1 ORDER BY id LIMIT 1000',[after])).rows;
+        const rows=(await db.query(`SELECT id,object_key,size,sha256,scan_status FROM public.${table} WHERE id>$1 ORDER BY id LIMIT 1000`,[after])).rows;
         if(!rows.length)break;
         for(const row of rows){
-          if(row.object_key!==`${row.id}.blob`)throw new Error('INVALID_ATTACHMENT_REFERENCE');
+          if(row.object_key!==`${row.id}${suffix}`)throw new Error('INVALID_ATTACHMENT_REFERENCE');
           const item=inventory.get(row.object_key),required=['CLEAN','QUARANTINED','SCANNING'].includes(row.scan_status);
           if(required&&!item)throw new Error('REFERENCED_ATTACHMENT_MISSING');
           if(item&&(item.size!==row.size||item.sha256!==row.sha256))throw new Error('REFERENCED_ATTACHMENT_HASH_MISMATCH');

@@ -101,14 +101,15 @@ try {
   assert.ok(proof.attachments.referenced>0,'recovery must verify real attachment bytes from the preceding HTTP fixture');
   const attachmentArchive=await readFile(metadata.attachments.file,'utf8');
   const records=attachmentArchive.trimEnd().split('\n').map(line=>JSON.parse(line));
-  for(const kind of ['missing-attachment','changed-attachment','archive-checksum']){
+  for(const kind of ['missing-attachment','missing-suggestion-attachment','changed-attachment','archive-checksum']){
     await writeFile(`${backup}.json`,JSON.stringify(metadata));
     await writeFile(metadata.attachments.file,attachmentArchive);
     await run('node',restoreArgs);
     const changed=structuredClone(records),changedMetadata=structuredClone(metadata);
-    if(kind==='missing-attachment'){
-      const requiredId=await sql("SELECT id FROM attachments WHERE scan_status='CLEAN' ORDER BY id LIMIT 1");
-      const index=changed.findIndex(item=>item.key===`${requiredId}.blob`);assert.ok(index>0);changed.splice(index,1);
+    if(kind==='missing-attachment'||kind==='missing-suggestion-attachment'){
+      const table=kind==='missing-attachment'?'attachments':'suggestion_attachments';
+      const requiredKey=await sql(`SELECT object_key FROM ${table} WHERE scan_status='CLEAN' ORDER BY id LIMIT 1`);
+      const index=changed.findIndex(item=>item.key===requiredKey);assert.ok(index>0,`archive must include ${table}`);changed.splice(index,1);
       const objects=changed.slice(1,-1).map(({key,size,sha256})=>({key,size,sha256})).sort((a,b)=>a.key.localeCompare(b.key));
       changed[changed.length-1]={complete:true,objects:objects.length,inventorySha256:createHash('sha256').update(JSON.stringify(objects)).digest('hex')};
     }else changed[1].bytes=Buffer.from('corrupted archive content').toString('base64');
