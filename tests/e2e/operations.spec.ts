@@ -9,10 +9,10 @@ for(const [viewport,width,height] of [['desktop',1440,1000],['mobile',390,844]] 
     const proxyGroups=(await proxyBefore.json()).groups;
     const current=await request.get('/api/v1/admin/service-structure',{headers});
     expect(current.ok()).toBe(true);
-    const {version,config}=await current.json(),suffix=randomUUID();
+    const {version,config}=await current.json(),suffix=randomUUID(),appointmentId=randomUUID();
     config.domains.push({id:`domain-${suffix}`,name:`Operations ${viewport}`,enabled:true});
     config.positions.push({id:`position-${suffix}`,name:`Engineer ${viewport}`,domainId:`domain-${suffix}`,groupId:'service-desk',enabled:true});
-    config.appointments.push({id:randomUUID(),positionId:`position-${suffix}`,employeeId:'agent-1',duty:'PRIMARY',
+    config.appointments.push({id:appointmentId,positionId:`position-${suffix}`,employeeId:'agent-1',duty:'PRIMARY',
       validFrom:new Date(Date.now()-60000).toISOString(),validTo:new Date(Date.now()+86400000).toISOString(),enabled:true});
     const saved=await request.post('/api/v1/admin/service-structure/apply',{headers,data:{id:randomUUID(),expectedVersion:version,config,
       reason:`Isolated operations fixture ${viewport}`,contentClass:'GENERAL'}});
@@ -55,7 +55,8 @@ for(const [viewport,width,height] of [['desktop',1440,1000],['mobile',390,844]] 
     await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
     const latest=await page.request.get('/api/v1/admin/service-structure',{headers:{'x-dev-user':'demo-admin-2'}});
     expect(latest.ok()).toBe(true);const changed=await latest.json();
-    const assigned=changed.config.appointments.find((item:{positionId:string;employeeId:string})=>item.positionId===`position-${suffix}`);
+    const assigned=changed.config.appointments.find((item:{id:string;employeeId:string})=>item.id===appointmentId);
+    expect(assigned?.employeeId).toBe('agent-1');
     assigned.employeeId='agent-3';
     const published=await page.request.post('/api/v1/admin/service-structure/apply',{headers:{'x-dev-user':'demo-admin-2'},data:{id:randomUUID(),
       expectedVersion:changed.version,config:changed.config,reason:`Concurrent edit ${viewport}`,contentClass:'GENERAL'}});
