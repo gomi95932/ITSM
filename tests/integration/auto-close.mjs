@@ -26,6 +26,17 @@ async function sql(query) {
   });
 }
 
+async function workerStatus() {
+  return new Promise(resolve => {
+    const child=spawn('docker',['compose','--project-name','itsm-dev','--env-file',process.env.ITSM_CI_ENV,
+      '-f','infra/compose/compose.yaml','exec','-T','worker','sh','-ec',
+      'cat /tmp/itsm-worker-status.json; printf "\\nHEARTBEAT="; cat /tmp/itsm-worker-heartbeat'],{stdio:['ignore','pipe','pipe']});
+    let output='';child.stdout.on('data',chunk=>{output+=chunk;});child.stderr.resume();
+    child.on('error',()=>resolve('WORKER_STATUS_UNAVAILABLE'));
+    child.on('close',code=>resolve(code===0?output.trim():'WORKER_STATUS_UNAVAILABLE'));
+  });
+}
+
 let ticket = await request('/tickets', 'employee-1', { serviceCode: 'INC-BIZ', formVersion: 1,
   subject: `Confirmation clock ${randomUUID()}`, description: 'WMS access unavailable',
   impact: 'INDIVIDUAL', urgency: 'MEDIUM', fields: {} });
@@ -45,7 +56,12 @@ for (let i = 0; i < 70; i++) {
   if (await sql(`SELECT status FROM tickets WHERE id='${id}'`) === 'CLOSED') { closed = true; break; }
   await new Promise(resolve => setTimeout(resolve, 1000));
 }
-assert.equal(closed, true, 'worker must close after the resolution-based confirmation window');
+if(!closed){
+  const diagnosis=await sql(`SELECT json_build_object('status',t.status,'slaCheckedAt',t.sla_checked_at,
+    'completedAt',s.completed_at,'resolutionTarget',s.resolution_target) FROM tickets t
+    JOIN sla_cycles s ON s.ticket_id=t.id WHERE t.id='${id}'`);
+  assert.equal(closed,true,`worker must close after the resolution-based confirmation window; ticket=${diagnosis}; worker=${await workerStatus()}`);
+}
 assert.equal(await sql(`SELECT count(*) FROM ticket_events WHERE ticket_id='${id}' AND action='AUTO_CLOSE'`), '1');
 assert.equal(await sql(`SELECT count(*) FROM audit_logs a JOIN ticket_events e ON e.id=a.event_id
   JOIN outbox_events o ON o.event_id=e.id WHERE e.ticket_id='${id}' AND e.action='AUTO_CLOSE'`), '1');
