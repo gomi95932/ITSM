@@ -7,6 +7,7 @@ import { createRequestKey } from '../request-key';
 import ContentBoundary from './ContentBoundary.vue';
 import {categoryId,categoryName,systemId,systemName} from '../catalog-path';
 import {attachmentAccept,attachmentMime,attachmentSize,uploadTicketAttachment} from '../ticket-attachments';
+import {captureScreenToFile} from '../screen-capture';
 
 const props=defineProps<{ catalog:CatalogItem[]; initialCode?:string }>();
 const emit=defineEmits<{ close:[]; created:[id:string] }>();
@@ -49,6 +50,12 @@ function selectFiles(event:Event) {
   const input=event.currentTarget as HTMLInputElement;
   addFiles(Array.from(input.files??[]));
   input.value='';
+}
+async function captureScreen() {
+  if(!attachmentConfig.value?.configured||busy.value||createdTicket.value)return;
+  const file=await captureScreenToFile();
+  if(!file){attachmentError.value='截屏失败或已被取消，也可以按 Cmd+Shift+4 截图后直接粘贴到描述框。';return;}
+  addFiles([file]);
 }
 function pasteScreenshot(event:ClipboardEvent) {
   if(!attachmentConfig.value?.configured)return;
@@ -200,7 +207,8 @@ async function submit() {
         <label>{{isRequest?'申请说明':'详细情况'}} <span class="required">*</span><textarea v-model="description" required maxlength="10000" rows="5" :aria-describedby="attachmentConfig?.configured?'form-attachment-hint':undefined" :placeholder="isRequest?'说明申请用途及所需范围':'遇到了什么问题？从什么时候开始？'" @paste="pasteScreenshot"/></label>
         <div v-if="attachmentConfig?.configured" class="draft-attachments">
           <label><span><Paperclip :size="16"/> 添加附件</span><input type="file" multiple :accept="attachmentAccept" @change="selectFiles"/></label>
-          <p id="form-attachment-hint" class="caption">最多 5 个附件，每个不超过 {{attachmentSize(attachmentConfig.maxBytes)}}。可在描述框粘贴 PNG 或 JPG 截图。</p>
+          <button type="button" class="secondary" :disabled="busy" @click="captureScreen"><Square :size="16"/> 一键截屏</button>
+          <p id="form-attachment-hint" class="caption">最多 5 个附件，每个不超过 {{attachmentSize(attachmentConfig.maxBytes)}}。可点“一键截屏”，或在描述框粘贴 PNG/JPG 截图。</p>
           <p v-if="attachmentError" class="error-banner" role="alert">{{attachmentError}}</p>
           <ul v-if="attachments.length"><li v-for="(item,index) in attachments" :key="item.id"><span>{{item.file.name}} · {{attachmentSize(item.file.size)}}</span><button type="button" class="icon-button" :title="'移除 '+item.file.name" :aria-label="'移除 '+item.file.name" @click="attachments.splice(index,1)"><X :size="16"/></button></li></ul>
         </div>
