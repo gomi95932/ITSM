@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 if(process.env.GITHUB_ACTIONS!=='true'||!process.env.ITSM_CI_ENV)throw new Error('DISPOSABLE_GITHUB_CI_ONLY');
 const base='http://127.0.0.1:8088/api/v1';
@@ -18,6 +18,11 @@ async function sql(query) {
     child.on('close',code=>code===0?resolve(output.trim()):reject(new Error('ASSIGNMENT_FIXTURE_SQL_FAILED')));
   });
 }
+function workerStatus(){
+  const result=spawnSync('docker',['compose','--project-name','itsm-dev','--env-file',process.env.ITSM_CI_ENV,'-f','infra/compose/compose.yaml',
+    'exec','-T','worker','cat','/tmp/itsm-worker-status.json'],{encoding:'utf8'});
+  return result.status===0?result.stdout.trim():`WORKER_STATUS_UNAVAILABLE:${result.stderr.trim()}`;
+}
 const quote=value=>`'${String(value).replaceAll("'","''")}'`;
 async function create(urgency='MEDIUM') {
   const result=await request('/tickets','employee-1',{serviceCode:'INC-BIZ',formVersion:1,subject:`Candidate ${randomUUID()}`,
@@ -32,7 +37,11 @@ async function ok(ticket,user,action,extra={},key) {
 }
 async function until(check) {
   for(let i=0;i<80;i++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,1000));}
-  throw new Error('ASSIGNMENT_EXPIRY_TIMEOUT');
+  const row=await sql(`SELECT json_build_object('ticket',row_to_json(t),
+    'dispatchRun',(SELECT row_to_json(r) FROM automatic_dispatch_runs r WHERE r.ticket_id=t.id),
+    'dispatchAttempts',(SELECT coalesce(json_agg(row_to_json(a)),'[]'::json) FROM automatic_dispatch_attempts a
+      JOIN automatic_dispatch_runs r ON r.id=a.run_id WHERE r.ticket_id=t.id))::text FROM tickets t WHERE id=${quote(expired.id)}`);
+  throw new Error(`ASSIGNMENT_EXPIRY_TIMEOUT state=${row} worker=${workerStatus()}`);
 }
 const dispatcher='agent-1',candidate='agent-3';
 const peer=`offer-peer-${randomUUID()}`;

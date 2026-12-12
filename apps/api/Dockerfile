@@ -21,6 +21,7 @@ COPY --from=build /srv/packages/workflow ./packages/workflow
 COPY --from=build /srv/apps/api ./apps/api
 COPY --from=build /srv/db ./db
 COPY --from=build /srv/scripts/migrate.mjs ./scripts/migrate.mjs
+COPY --from=build /srv/scripts/attachment-maintenance.mjs ./scripts/attachment-maintenance.mjs
 USER node
 EXPOSE 3000
 CMD ["node", "apps/api/dist/main.js"]

@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { createHash,randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
+import { mkdtemp,readFile,rm } from 'node:fs/promises';
+import { inventoryAttachments,applyAttachmentPlan } from '/srv/scripts/attachment-maintenance.mjs';
 import { NestFactory } from '@nestjs/core';
 import { json as jsonBody } from 'express';
 import { AppModule } from '/srv/apps/api/dist/app.module.js';
@@ -79,7 +81,8 @@ try{
   assert.equal((await json(`${path}/${detected.id}/download`,'employee-1','POST')).status,409);
   const mismatch=await reserve(bytes,'PUBLIC','employee-1',{sha256:'f'.repeat(64)});
   assert.equal((await json(`${path}/${mismatch.data.id}/content`,'employee-1','PUT',bytes,mismatch.data.headers)).status,400);
-  for(const mode of ['stale','down']){scannerMode=mode;const failed=await upload(bytes);assert.equal(failed.status,503);assert.equal((await json(`${path}/${failed.id}/download`,'employee-1','POST')).status,409);}scannerMode='normal';
+  let failedId;
+  for(const mode of ['stale','down']){scannerMode=mode;const failed=await upload(bytes);assert.equal(failed.status,503);assert.equal((await json(`${path}/${failed.id}/download`,'employee-1','POST')).status,409);failedId=failed.id;}scannerMode='normal';
   const idem=key(),first=await reserve(bytes,'PUBLIC','employee-1',{},idem),second=await reserve(bytes,'PUBLIC','employee-1',{},idem);
   assert.equal(first.data.id,second.data.id);assert.equal((await reserve(Buffer.from('other'),'PUBLIC','employee-1',{},idem)).status,409);
   const events=(await db.pool.query('SELECT action FROM attachment_audits WHERE attachment_id=$1 ORDER BY created_at',[publicFile.id])).rows.map(row=>row.action);
@@ -90,9 +93,10 @@ try{
   const suggestion=await json(suggestions,'employee-1','POST',{id:suggestionId,subject:'Attachment compatibility',description:'Synthetic image fixture',contentClass:'GENERAL'});
   assert.equal(suggestion.status,201,JSON.stringify(suggestion));
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
-  const image=await json(`${files}/presign`,'employee-1','POST',{
+  const imageKey=key(),reserveImage=()=>json(`${files}/presign`,'employee-1','POST',{
     name:'fixture.png',mime:'image/png',size:png.length,sha256:sha(png),visibility:'PUBLIC',contentClass:'GENERAL'
-  },{'idempotency-key':key()});
+  },{'idempotency-key':imageKey});
+  const image=await reserveImage();
   assert.equal(image.status,201,JSON.stringify(image));
   const file=`${files}/${image.data.id}`;
   const uploaded=await json(`${file}/content`,'employee-1','PUT',png,image.data.headers);
@@ -102,8 +106,44 @@ try{
   const preview=await json(`${file}/download`,'employee-1','POST');assert.equal(preview.status,200);
   const content=await call(`${file}/content`,'employee-1','GET',undefined,preview.data.headers);
   assert.equal(content.status,200);assert.equal(content.headers.get('content-type'),'image/png');assert.deepEqual(await content.bytes(),png);
+  assert.deepEqual((await reserveImage()).data,{id:image.data.id,scanStatus:'CLEAN'});
+  const thumbnail=await call(`${file}/content`,'employee-1','GET',undefined,{...preview.data.headers,'X-ITSM-Preview':'thumbnail'});
+  assert.equal(thumbnail.status,200);assert.equal(thumbnail.headers.get('content-type'),'image/jpeg');
+  assert.equal((await thumbnail.bytes()).readUInt16BE(0),0xffd8);
   const blocked=await upload(Buffer.from('fixture-detection'));assert.equal(blocked.data.scanStatus,'QUARANTINED');
   assert.equal((await json(`${path}/${blocked.id}/download`,'employee-1','POST')).status,409);
+  // Only the synthetic failed scan from this run may be removed and restored.
+  const root='/var/lib/itsm/attachments',backup=await mkdtemp('/tmp/itsm-ci-recovery-');
+  await db.pool.query("UPDATE attachments SET created_at=now()-interval '31 days' WHERE id=$1 AND scan_status='FAILED'",[failedId]);
+  const plan=await inventoryAttachments(db.pool,root,30);
+  assert.deepEqual(plan.candidates.map(row=>row.id),[failedId]);
+  assert.equal(plan.reclaimableBytes,bytes.length);
+  const maintain=mode=>applyAttachmentPlan(db.pool,root,plan,backup,1,bytes.length,mode);
+  assert.equal((await maintain('apply')).results[0].result,'removed');
+  assert.equal((await maintain('apply')).results[0].result,'already-absent');
+  assert.equal((await maintain('restore')).results[0].result,'restored');
+  assert.deepEqual(await readFile(`${root}/${failedId}.blob`),bytes);
+  assert.deepEqual(await readFile(`${root}/${image.data.id}.suggestion.blob`),png);
+  assert.deepEqual(await readFile(`${root}/${blocked.id}.blob`),Buffer.from('fixture-detection'));
+  await rm(backup,{recursive:true});
+
+  // 98 live reservations plus one CLEAN file leave one slot. Expired and failed
+  // attempts consume rate budget, not the slot or the daily byte budget.
+  const fixtureKeys=Array.from({length:104},key);
+  await db.pool.query(`INSERT INTO suggestion_attachments
+    (id,suggestion_id,object_key,name,sha256,mime,size,uploader_id,upload_key,request_hash,expires_at,scan_status)
+    SELECT f.id,$1,f.id::text||'.suggestion.blob','quota.png',$2,'image/png',CASE WHEN n<=98 THEN 1 ELSE 20971520 END,
+      'employee-1',f.id::text,'fixture',now()+CASE WHEN n<=98 THEN interval '5 minutes' ELSE interval '-1 minute' END,
+      CASE WHEN n>101 THEN 'FAILED' ELSE 'PENDING' END
+    FROM unnest($3::uuid[]) WITH ORDINALITY AS f(id,n)`,[suggestionId,sha(png),fixtureKeys]);
+  const reserveLast=()=>json(`${files}/presign`,'employee-1','POST',{
+    name:'quota.png',mime:'image/png',size:png.length,sha256:sha(png),visibility:'PUBLIC',contentClass:'GENERAL'
+  },{'idempotency-key':key()});
+  const competing=await Promise.all([reserveLast(),reserveLast()]);
+  assert.deepEqual(competing.map(r=>r.status).sort(),[201,409]);
+  assert.equal(competing.find(r=>r.status===409).data.code,'ATTACHMENT_QUOTA_EXCEEDED');
+  await db.pool.query('DELETE FROM suggestion_attachments WHERE id=ANY($1::uuid[])',[fixtureKeys]);
+  console.log('Verified failed-file recovery, protected bytes and concurrent last-slot reservation.');
   console.log('Attachment HTTP/database integration passed: public/internal access, identity and membership revocation, grants, immutable upload, mismatch, quarantine, scanner failures, idempotency and audits. Antivirus replies were protocol fixtures.');
 }finally{
   await app.close();for(const socket of sockets)socket.destroy();await new Promise(resolve=>scanner.close(resolve));

@@ -91,6 +91,7 @@ services:
     restart: unless-stopped
 
   worker:
+    stop_grace_period: 90s
     image: ${ITSM_WORKER_IMAGE:-${ITSM_IMAGE_PREFIX:-local/itsm}-worker:${ITSM_IMAGE_TAG:-dev}}
     build:
       context: ../..

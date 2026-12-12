@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient } from 'pg';
 import { P1_REVIEW_REMINDER_MINUTES, prioritySlaMeasurements } from '@itsm/contracts';
 import { maintainRequestApprovals,processNextRequestApproval } from './request-approval.js';
@@ -15,12 +16,15 @@ import { directorySettings,synchronizeDirectory } from './directory-sync.js';
 import { dingtalkPilotUsers } from './dingtalk-pilot.js';
 import { recoverOwnership } from './ownership-recovery.js';
 import {expireAssignments} from './assignment-expiry.js';
+import {TaskScheduler} from './task-scheduler.js';
+import {checkSlaBatch} from './sla-batch.js';
 import {maintainAutomaticDispatch,maintainTriage} from '@itsm/workflow';
 
 const db = new Pool({ host:process.env.DB_HOST ?? 'db',database:process.env.DB_NAME ?? 'itsm',user:process.env.DB_USER ?? 'itsm',password:process.env.DB_PASSWORD,
   application_name:'itsm-worker',connectionTimeoutMillis:5000,statement_timeout:30000 });
 let stopped = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
+const scheduler=new TaskScheduler(Date.now,name=>console.error(`ITSM worker task failed: ${name}`));
 let access: { token:string; expires:number } | undefined;
 const mode = process.env.NOTIFICATION_MODE ?? 'disabled';
 const pilotUserIds=dingtalkPilotUsers(process.env);
@@ -105,36 +109,46 @@ async function record(client:PoolClient,row:any,action:string,detail:object,from
 }
 
 async function priorityReviewTimers() {
-  await transaction(async client=>{
-    const rows=await client.query(`SELECT t.*,now() AS clock FROM tickets t WHERE priority_review_state='PENDING'
-      AND status NOT IN ('CLOSED','CANCELLED','REJECTED') AND (NOT EXISTS
-        (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='CANDIDATE' AND generation=t.priority_review_generation) OR
-        (priority_candidate_at<=now()-(COALESCE((priority_policy_snapshot->'config'->>'reviewMinutes')::integer,$1) * interval '1 minute') AND NOT EXISTS
-          (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='OVERDUE' AND generation=t.priority_review_generation)))
-      ORDER BY priority_candidate_at,t.id LIMIT 100 FOR UPDATE OF t SKIP LOCKED`,[P1_REVIEW_REMINDER_MINUTES]);
-    for (const row of rows.rows) {
-      const minutes=row.priority_policy_snapshot?.config.reviewMinutes??P1_REVIEW_REMINDER_MINUTES;
-      const candidate=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'CANDIDATE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
-      if (candidate.rowCount) await record(client,row,'P1_CANDIDATE',{ priority:'P1',reviewState:'PENDING',responseStarted:true,generation:row.priority_review_generation },row.status,row.status);
-      if (row.clock.getTime()-row.priority_candidate_at.getTime()>=minutes*60000) {
-        const overdue=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'OVERDUE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
-        if (overdue.rowCount) await record(client,row,'P1_REVIEW_OVERDUE',{ reason:'PRIORITY_CONFIRMATION_OVERDUE',minutes,generation:row.priority_review_generation },row.status,row.status);
+  for(const pause of [0,250,1000]){
+    if(pause)await delay(pause);
+    const pending=await transaction(async client=>{
+      const rows=await client.query(`SELECT t.*,now() AS clock FROM tickets t WHERE priority_review_state='PENDING'
+        AND status NOT IN ('CLOSED','CANCELLED','REJECTED') AND (NOT EXISTS
+          (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='CANDIDATE' AND generation=t.priority_review_generation) OR
+          (priority_candidate_at<=now()-(COALESCE((priority_policy_snapshot->'config'->>'reviewMinutes')::integer,$1) * interval '1 minute') AND NOT EXISTS
+            (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='OVERDUE' AND generation=t.priority_review_generation)))
+        ORDER BY priority_candidate_at,t.id LIMIT 100 FOR UPDATE OF t SKIP LOCKED`,[P1_REVIEW_REMINDER_MINUTES]);
+      for (const row of rows.rows) {
+        const minutes=row.priority_policy_snapshot?.config.reviewMinutes??P1_REVIEW_REMINDER_MINUTES;
+        const candidate=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'CANDIDATE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
+        if (candidate.rowCount) await record(client,row,'P1_CANDIDATE',{ priority:'P1',reviewState:'PENDING',responseStarted:true,generation:row.priority_review_generation },row.status,row.status);
+        if (row.clock.getTime()-row.priority_candidate_at.getTime()>=minutes*60000) {
+          const overdue=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'OVERDUE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
+          if (overdue.rowCount) await record(client,row,'P1_REVIEW_OVERDUE',{ reason:'PRIORITY_CONFIRMATION_OVERDUE',minutes,generation:row.priority_review_generation },row.status,row.status);
+        }
       }
-    }
-  });
+      return (await client.query(`SELECT EXISTS(SELECT 1 FROM tickets t WHERE priority_review_state='PENDING'
+        AND status NOT IN ('CLOSED','CANCELLED','REJECTED') AND (NOT EXISTS
+          (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='CANDIDATE' AND generation=t.priority_review_generation) OR
+          (priority_candidate_at<=now()-(COALESCE((priority_policy_snapshot->'config'->>'reviewMinutes')::integer,$1) * interval '1 minute') AND NOT EXISTS
+            (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='OVERDUE' AND generation=t.priority_review_generation)))) AS pending`,[P1_REVIEW_REMINDER_MINUTES])).rows[0].pending;
+    });
+    if(!pending)break;
+  }
 }
 
+let slaBatch:Awaited<ReturnType<typeof checkSlaBatch>>|undefined;
 async function timers() {
   const candidates=await db.query(`SELECT t.id FROM tickets t WHERE t.status NOT IN ('CLOSED','CANCELLED','REJECTED')
     AND EXISTS(SELECT 1 FROM sla_cycles s WHERE s.ticket_id=t.id)
     ORDER BY t.sla_checked_at NULLS FIRST,t.id LIMIT 100`);
-  for(const candidate of candidates.rows)await transaction(async client=>{
+  slaBatch=await checkSlaBatch(candidates.rows.map(row=>row.id),id=>transaction(async client=>{
     await client.query('SELECT pg_advisory_xact_lock_shared(71820512)');
-    await client.query('SELECT id FROM request_approvals WHERE ticket_id=$1 FOR UPDATE',[candidate.id]);
-    await client.query('SELECT id FROM request_fulfillments WHERE ticket_id=$1 FOR UPDATE',[candidate.id]);
+    await client.query('SELECT id FROM request_approvals WHERE ticket_id=$1 FOR UPDATE',[id]);
+    await client.query('SELECT id FROM request_fulfillments WHERE ticket_id=$1 FOR UPDATE',[id]);
     const result = await client.query(`SELECT t.*,s.cycle,s.priority AS sla_priority,s.calendar_snapshot,s.started_at,s.responded_at,s.completed_at,s.paused_at,s.paused_minutes,s.response_target,s.resolution_target,s.priority_obligations,s.pause_history,clock_timestamp() AS clock
       FROM tickets t JOIN sla_cycles s ON s.ticket_id=t.id AND s.cycle=(SELECT max(cycle) FROM sla_cycles WHERE ticket_id=t.id)
-      WHERE t.id=$1 AND t.status NOT IN ('CLOSED','CANCELLED','REJECTED') FOR UPDATE OF t SKIP LOCKED`,[candidate.id]);
+      WHERE t.id=$1 AND t.status NOT IN ('CLOSED','CANCELLED','REJECTED') FOR UPDATE OF t SKIP LOCKED`,[id]);
     for (const row of result.rows) {
       await client.query('UPDATE tickets SET sla_checked_at=now() WHERE id=$1',[row.id]);
       const closeHours = Number(process.env.AUTO_CLOSE_HOURS ?? 72);
@@ -151,7 +165,8 @@ async function timers() {
         if (signal.rowCount) await record(client,row,'SLA_BREACH',{ cycle:row.cycle,kind,priority:measurement.priority },row.status,row.status);
       }
     }
-  });
+    return result.rows.length>0;
+  }));
   await transaction(async client=>{
     await client.query("DELETE FROM auth_sessions WHERE expires_at<now()-interval '1 day'");
     await client.query("DELETE FROM auth_code_uses WHERE created_at<now()-interval '1 day'");
@@ -159,28 +174,61 @@ async function timers() {
     await client.query("DELETE FROM intake_rate_limits WHERE bucket<now()-interval '1 day'");
   });
 }
-let ticks = 0;
-async function tick() {
-  timer=undefined;
-  try {
-    scheduleDirectory();
-    await maintainAutomaticDispatch(db);
-    await recoverOwnership(db,record);
-    await maintainTriage(db);
-    if (ticks++ % 15 === 0) { await expireAssignments(db,record); await priorityReviewTimers(); await maintainRequestApprovals(db); await maintainRequestFulfillments(db); await maintainFulfillmentAttention(db,fulfillmentReminders); await maintainWaitingFollowUps(db); await timers(); }
-    if(approvalProvider)for(let i=0;i<5&&!stopped;i++)if(!await processNextRequestApproval(db,approvalProvider))break;
-    if(approvalProvider&&process.env.ENABLE_MANUAL_REQUEST_DELIVERY==='true')
-      for(let i=0;i<5&&!stopped;i++)if(!await processNextRequestDelivery(db,approvalProvider))break;
+async function dispatchNotifications(){
     await expandPendingNotifications(db);
     await refreshFulfillmentNotificationAudiences(db);
     await refreshWaitingNotificationAudiences(db);
-    for (let i=0;i<10 && !stopped;i++) if (!await deliverNotification(notificationOptions)) break;
-    await writeFile('/tmp/itsm-worker-heartbeat', String(Date.now()), { mode:0o600 });
-  }
-  catch { console.error('ITSM worker cycle failed; retrying without logging payloads'); }
-  finally { if (!stopped) timer = setTimeout(() => { void tick(); },2000); else { await directoryTask; await db.end(); } }
+    const deadline=Date.now()+20000;
+    for(let i=0;i<10&&!stopped&&Date.now()<deadline;i++)if(!await deliverNotification(notificationOptions))break;
 }
-function shutdown() { stopped=true; if (timer) { clearTimeout(timer); void (async()=>{await directoryTask;await db.end();})(); } }
+async function dispatchApprovals(){
+  if(!approvalProvider)return;
+  const deadline=Date.now()+20000;
+  for(let i=0;i<5&&!stopped&&Date.now()<deadline;i++)if(!await processNextRequestApproval(db,approvalProvider))break;
+  if(process.env.ENABLE_MANUAL_REQUEST_DELIVERY==='true')
+    for(let i=0;i<5&&!stopped&&Date.now()<deadline;i++)if(!await processNextRequestDelivery(db,approvalProvider))break;
+}
+let queueStatus:unknown;
+async function measureQueues(){
+  queueStatus=(await db.query(`SELECT count(*) FILTER (WHERE d.state<>'REVIEW_REQUIRED')::int AS pending,
+    coalesce(extract(epoch FROM (now()-min(o.created_at) FILTER (WHERE d.state<>'REVIEW_REQUIRED'))),0)::float AS "oldestAgeSeconds",
+    count(*) FILTER (WHERE d.state='REVIEW_REQUIRED')::int AS "reviewRequired",
+    (SELECT count(*)::int FROM automatic_dispatch_attempts WHERE state='PENDING' AND due_at<=now()) AS "overdueOffers",
+    (SELECT coalesce(extract(epoch FROM (now()-min(due_at))),0)::float FROM automatic_dispatch_attempts
+      WHERE state='PENDING' AND due_at<=now()) AS "oldestOverdueOfferSeconds",now() AS "sampledAt"
+    FROM notification_deliveries d JOIN outbox_events o ON o.id=d.outbox_id
+    WHERE d.state IN ('PENDING','DISPATCHING','SENDING','REVIEW_REQUIRED')`)).rows[0];
+}
+for(const task of [
+  {name:'notification-dispatch',intervalMs:2000,run:dispatchNotifications},
+  {name:'oa-approval-dispatch',intervalMs:2000,run:dispatchApprovals},
+  {name:'automatic-dispatch',intervalMs:2000,run:()=>maintainAutomaticDispatch(db)},
+  {name:'ownership-recovery',intervalMs:2000,run:()=>recoverOwnership(db,record)},
+  {name:'triage-maintenance',intervalMs:2000,run:()=>maintainTriage(db)},
+  {name:'assignment-expiry',intervalMs:30000,run:()=>expireAssignments(db,record)},
+  {name:'priority-review',intervalMs:30000,run:priorityReviewTimers},
+  {name:'request-approval-maintenance',intervalMs:30000,run:()=>maintainRequestApprovals(db)},
+  {name:'request-fulfillment-maintenance',intervalMs:30000,run:()=>maintainRequestFulfillments(db)},
+  {name:'fulfillment-attention',intervalMs:30000,run:()=>maintainFulfillmentAttention(db,fulfillmentReminders)},
+  {name:'waiting-follow-up',intervalMs:30000,run:()=>maintainWaitingFollowUps(db)},
+  {name:'sla-and-auto-close',intervalMs:30000,run:timers},
+  {name:'queue-metrics',intervalMs:30000,run:measureQueues},
+])scheduler.add(task);
+let tickTask:Promise<void>|undefined;
+async function tick() {
+  timer=undefined;
+  if(stopped)return;
+  scheduleDirectory();scheduler.tick();
+  await writeFile('/tmp/itsm-worker-status.json',JSON.stringify({tasks:scheduler.snapshot(),notifications:queueStatus,slaBatch}),{mode:0o600}).catch(()=>{});
+  const heartbeat=scheduler.heartbeat(['automatic-dispatch','sla-and-auto-close']);
+  if(heartbeat!==undefined)await writeFile('/tmp/itsm-worker-heartbeat',String(heartbeat),{mode:0o600}).catch(()=>{});
+  if(!stopped)timer=setTimeout(()=>{tickTask=tick();},2000);
+}
+let shutdownTask:Promise<void>|undefined;
+function shutdown() {
+  stopped=true;if(timer)clearTimeout(timer);
+  shutdownTask??=(async()=>{await tickTask;await scheduler.stop();await directoryTask;await db.end();})();
+}
 process.once('SIGTERM',shutdown); process.once('SIGINT',shutdown);
 console.log(`ITSM worker started; notification mode: ${mode}`);
-void tick();
+tickTask=tick();

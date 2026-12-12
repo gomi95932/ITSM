@@ -10,6 +10,7 @@ import type { Identity } from './auth.service.js';
 import { IntakePolicyService } from './intake-policy.service.js';
 import { attachmentConfiguration, attachmentInput, attachmentMagic, attachmentSignature, validAttachmentSignature, type AttachmentConfig } from './attachment-policy.js';
 import { scanAttachment } from './attachment-scanner.js';
+import { requireAttachmentQuota } from './attachment-quota.js';
 import { readAttachmentUpload } from './attachment-stream.js';
 import { canAdministerTickets } from './role-policy.js';
 
@@ -53,7 +54,8 @@ export class SuggestionAttachmentsService {
       if(suggestion.submitted_by!==actor.id&&!isAdmin)throw new NotFoundException();
       const config=attachmentConfiguration(process.env);
       const items=(await client.query(`SELECT id,name,mime,size,sha256,scan_status AS "scanStatus",created_at AS "createdAt"
-        FROM suggestion_attachments WHERE suggestion_id=$1 ORDER BY created_at,id LIMIT 100`,[suggestionId])).rows;
+        FROM suggestion_attachments WHERE suggestion_id=$1
+        ORDER BY (scan_status='FAILED' OR (scan_status='PENDING' AND expires_at<=now())),created_at,id LIMIT 100`,[suggestionId])).rows;
       return {items,enabled:process.env.ENABLE_ATTACHMENTS==='true',configured:!!config,canUpload:!!config&&suggestion.submitted_by===actor.id,maxBytes:config?.maxBytes??0};
     });
   }
@@ -72,13 +74,10 @@ export class SuggestionAttachmentsService {
       let row=(await client.query<Row>('SELECT * FROM suggestion_attachments WHERE uploader_id=$1 AND upload_key=$2',[actor.id,key])).rows[0];
       if(row){
         if(row.request_hash!==hash)throw new ConflictException({code:'ATTACHMENT_KEY_CONFLICT'});
-        if(row.expires_at.getTime()<=Date.now()||row.scan_status!=='PENDING')throw new ConflictException({code:'ATTACHMENT_UPLOAD_FINISHED'});
+        if(row.scan_status!=='PENDING')return {id:row.id,scanStatus:row.scan_status};
+        if(row.expires_at.getTime()<=Date.now())return {id:row.id,scanStatus:'EXPIRED'};
       }else{
-        const quota=(await client.query<{count:number;total:string;daily:string}>(`SELECT count(*)::integer AS count,coalesce(sum(size),0)::text AS total,
-          (SELECT coalesce(sum(size),0)::text FROM suggestion_attachments WHERE uploader_id=$2 AND created_at>now()-interval '24 hours') AS daily
-          FROM suggestion_attachments WHERE suggestion_id=$1`,[suggestionId,actor.id])).rows[0];
-        if(quota.count>=100||Number(quota.total)+input.size>500*1024*1024||Number(quota.daily)+input.size>100*1024*1024)
-          throw new ConflictException({code:'ATTACHMENT_QUOTA_EXCEEDED'});
+        await requireAttachmentQuota(client,'suggestion',suggestionId,actor.id,input.size);
         const id=randomUUID();
         row=(await client.query<Row>(`INSERT INTO suggestion_attachments(id,suggestion_id,object_key,name,sha256,mime,size,uploader_id,upload_key,request_hash,expires_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()+interval '5 minutes') RETURNING *`,

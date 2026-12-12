@@ -11,6 +11,7 @@ import { TicketsService } from './tickets.service.js';
 import { IntakePolicyService } from './intake-policy.service.js';
 import { attachmentConfiguration, attachmentInput, attachmentMagic, attachmentSignature, validAttachmentSignature, type AttachmentConfig } from './attachment-policy.js';
 import { scanAttachment } from './attachment-scanner.js';
+import { requireAttachmentQuota } from './attachment-quota.js';
 import { readAttachmentUpload } from './attachment-stream.js';
 
 type AttachmentRow={id:string;ticket_id:string;object_key:string;name:string;sha256:string;mime:string;size:number;visibility:'PUBLIC'|'INTERNAL';
@@ -46,7 +47,8 @@ export class AttachmentsService {
     return this.db.transaction(async client=>{
       const access=await this.tickets.attachmentAccess(client,actor,ticketId),config=attachmentConfiguration(process.env);
       const items=(await client.query(`SELECT id,name,mime,size,sha256,visibility,scan_status AS "scanStatus",created_at AS "createdAt"
-        FROM attachments WHERE ticket_id=$1 AND (visibility='PUBLIC' OR $2) ORDER BY created_at,id LIMIT 100`,[ticketId,access.internal])).rows;
+        FROM attachments WHERE ticket_id=$1 AND (visibility='PUBLIC' OR $2)
+        ORDER BY (scan_status='FAILED' OR (scan_status='PENDING' AND expires_at<=now())),created_at,id LIMIT 100`,[ticketId,access.internal])).rows;
       return {items,enabled:process.env.ENABLE_ATTACHMENTS==='true',configured:!!config,canUpload:!!config&&access.writable,canInternal:access.internal,maxBytes:config?.maxBytes??0};
     });
   }
@@ -68,11 +70,7 @@ export class AttachmentsService {
         if(row.request_hash!==hash)throw new ConflictException({code:'ATTACHMENT_KEY_CONFLICT'});
         if(row.expires_at.getTime()<=Date.now()||row.scan_status!=='PENDING')throw new ConflictException({code:'ATTACHMENT_UPLOAD_FINISHED'});
       }else{
-        const quota=(await client.query<{count:number;total:string;daily:string}>(`SELECT count(*)::integer AS count,coalesce(sum(size),0)::text AS total,
-          (SELECT coalesce(sum(size),0)::text FROM attachments WHERE uploader_id=$2 AND created_at>now()-interval '24 hours') AS daily
-          FROM attachments WHERE ticket_id=$1`,[ticketId,actor.id])).rows[0];
-        if(quota.count>=100||Number(quota.total)+input.size>500*1024*1024||Number(quota.daily)+input.size>100*1024*1024)
-          throw new ConflictException({code:'ATTACHMENT_QUOTA_EXCEEDED'});
+        await requireAttachmentQuota(client,'ticket',ticketId,actor.id,input.size);
         const id=randomUUID();
         row=(await client.query<AttachmentRow>(`INSERT INTO attachments(id,ticket_id,object_key,name,sha256,mime,size,visibility,uploader_id,upload_key,request_hash,expires_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+interval '5 minutes') RETURNING *`,
