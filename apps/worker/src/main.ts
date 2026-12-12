@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient } from 'pg';
 import { P1_REVIEW_REMINDER_MINUTES, prioritySlaMeasurements } from '@itsm/contracts';
 import { maintainRequestApprovals,processNextRequestApproval } from './request-approval.js';
@@ -108,23 +109,32 @@ async function record(client:PoolClient,row:any,action:string,detail:object,from
 }
 
 async function priorityReviewTimers() {
-  await transaction(async client=>{
-    const rows=await client.query(`SELECT t.*,now() AS clock FROM tickets t WHERE priority_review_state='PENDING'
-      AND status NOT IN ('CLOSED','CANCELLED','REJECTED') AND (NOT EXISTS
-        (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='CANDIDATE' AND generation=t.priority_review_generation) OR
-        (priority_candidate_at<=now()-(COALESCE((priority_policy_snapshot->'config'->>'reviewMinutes')::integer,$1) * interval '1 minute') AND NOT EXISTS
-          (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='OVERDUE' AND generation=t.priority_review_generation)))
-      ORDER BY priority_candidate_at,t.id LIMIT 100 FOR UPDATE OF t SKIP LOCKED`,[P1_REVIEW_REMINDER_MINUTES]);
-    for (const row of rows.rows) {
-      const minutes=row.priority_policy_snapshot?.config.reviewMinutes??P1_REVIEW_REMINDER_MINUTES;
-      const candidate=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'CANDIDATE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
-      if (candidate.rowCount) await record(client,row,'P1_CANDIDATE',{ priority:'P1',reviewState:'PENDING',responseStarted:true,generation:row.priority_review_generation },row.status,row.status);
-      if (row.clock.getTime()-row.priority_candidate_at.getTime()>=minutes*60000) {
-        const overdue=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'OVERDUE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
-        if (overdue.rowCount) await record(client,row,'P1_REVIEW_OVERDUE',{ reason:'PRIORITY_CONFIRMATION_OVERDUE',minutes,generation:row.priority_review_generation },row.status,row.status);
+  for(const pause of [0,250,1000]){
+    if(pause)await delay(pause);
+    const pending=await transaction(async client=>{
+      const rows=await client.query(`SELECT t.*,now() AS clock FROM tickets t WHERE priority_review_state='PENDING'
+        AND status NOT IN ('CLOSED','CANCELLED','REJECTED') AND (NOT EXISTS
+          (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='CANDIDATE' AND generation=t.priority_review_generation) OR
+          (priority_candidate_at<=now()-(COALESCE((priority_policy_snapshot->'config'->>'reviewMinutes')::integer,$1) * interval '1 minute') AND NOT EXISTS
+            (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='OVERDUE' AND generation=t.priority_review_generation)))
+        ORDER BY priority_candidate_at,t.id LIMIT 100 FOR UPDATE OF t SKIP LOCKED`,[P1_REVIEW_REMINDER_MINUTES]);
+      for (const row of rows.rows) {
+        const minutes=row.priority_policy_snapshot?.config.reviewMinutes??P1_REVIEW_REMINDER_MINUTES;
+        const candidate=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'CANDIDATE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
+        if (candidate.rowCount) await record(client,row,'P1_CANDIDATE',{ priority:'P1',reviewState:'PENDING',responseStarted:true,generation:row.priority_review_generation },row.status,row.status);
+        if (row.clock.getTime()-row.priority_candidate_at.getTime()>=minutes*60000) {
+          const overdue=await client.query("INSERT INTO priority_review_signals(ticket_id,kind,generation) VALUES ($1,'OVERDUE',$2) ON CONFLICT DO NOTHING RETURNING kind",[row.id,row.priority_review_generation]);
+          if (overdue.rowCount) await record(client,row,'P1_REVIEW_OVERDUE',{ reason:'PRIORITY_CONFIRMATION_OVERDUE',minutes,generation:row.priority_review_generation },row.status,row.status);
+        }
       }
-    }
-  });
+      return (await client.query(`SELECT EXISTS(SELECT 1 FROM tickets t WHERE priority_review_state='PENDING'
+        AND status NOT IN ('CLOSED','CANCELLED','REJECTED') AND (NOT EXISTS
+          (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='CANDIDATE' AND generation=t.priority_review_generation) OR
+          (priority_candidate_at<=now()-(COALESCE((priority_policy_snapshot->'config'->>'reviewMinutes')::integer,$1) * interval '1 minute') AND NOT EXISTS
+            (SELECT 1 FROM priority_review_signals WHERE ticket_id=t.id AND kind='OVERDUE' AND generation=t.priority_review_generation)))) AS pending`,[P1_REVIEW_REMINDER_MINUTES])).rows[0].pending;
+    });
+    if(!pending)break;
+  }
 }
 
 let slaBatch:Awaited<ReturnType<typeof checkSlaBatch>>|undefined;
