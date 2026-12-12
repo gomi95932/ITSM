@@ -11,7 +11,8 @@ import { captureScreenToFile } from '../screen-capture';
 
 type Suggestion = {
   id:string; subject:string; description:string; createdAt:string; submittedBy:string;
-  handledBy:string|null; handledAt:string|null; outcome:string|null; attachmentCount:number;
+  handledBy:string|null; handledAt:string|null; outcome:string|null;
+  attachments:{id:string;name:string;mime:string;size:number;scanStatus:string;previewUrl?:string}[];
 };
 const base='/admin/system-suggestions';
 const items=ref<Suggestion[]>([]),error=ref(''),notice=ref(''),busy=ref(false),loading=ref(false);
@@ -21,7 +22,6 @@ const selected=ref(''),outcome=ref(''),outcomeSafe=ref(false);
 const attachmentConfig=ref<{configured:boolean;maxBytes:number}>();
 const attachments=ref<{id:string;file:File;state:'ready'|'uploaded'|'failed'|'blocked';message?:string}[]>([]);
 const attachmentError=ref('');
-const openedAttachments=ref<{suggestionId:string;items:{id:string;name:string;mime:string;size:number;scanStatus:string;previewUrl?:string}[]}|undefined>();
 watch([subject,description],()=>{id.value=createRequestKey();contentSafe.value=false;});
 watch(outcome,()=>{outcomeSafe.value=false;});
 
@@ -30,6 +30,7 @@ async function load(next=page.value) {
   try {
     const data=await api<{items:Suggestion[];hasMore:boolean;isAdmin:boolean}>(`${base}?page=${next}`);
     items.value=data.items;hasMore.value=data.hasMore;isAdmin.value=!!data.isAdmin;page.value=next;
+    for(const item of items.value) for(const a of item.attachments) if(isImage(a.mime)) void loadPreview(item,a);
   } catch(e) {error.value=errorText(e);}
   finally {loading.value=false;}
 }
@@ -85,15 +86,6 @@ async function uploadPendingAttachments(suggestionId:string) {
       item.message=state==='CLEAN'?undefined:'附件未通过安全检查';
     } catch(e) {item.state='failed';item.message=errorText(e);}
   }
-}
-
-async function toggleAttachments(item:Suggestion) {
-  if(openedAttachments.value?.suggestionId===item.id){openedAttachments.value=undefined;return;}
-  try {
-    const data=await api<{items:{id:string;name:string;mime:string;size:number;scanStatus:string}[]}>(`${base}/${item.id}/attachments`);
-    openedAttachments.value={suggestionId:item.id,items:data.items};
-    for(const a of openedAttachments.value.items) if(isImage(a.mime)) void loadPreview(item,a);
-  } catch(e) {error.value=errorText(e);}
 }
 
 function isImage(mime:string){return mime==='image/png'||mime==='image/jpeg';}
@@ -166,11 +158,10 @@ async function complete(item:Suggestion) {
       <div class="section-heading"><h2>{{item.subject}}</h2><span class="status">{{item.handledAt?'已处理':'待处理'}}</span></div>
       <p class="muted">{{item.submittedBy}} · {{formatDate(item.createdAt)}}</p>
       <p class="multiline">{{item.description}}</p>
-      <button v-if="item.attachmentCount" class="text-button" :disabled="busy" @click="toggleAttachments(item)"><Paperclip :size="15"/>{{item.attachmentCount}} 个附件</button>
-      <ul v-if="openedAttachments?.suggestionId===item.id" class="attachment-list">
-        <li v-for="a in openedAttachments.items" :key="a.id">
-          <figure v-if="isImage(a.mime)&&a.previewUrl" class="attachment-preview">
-            <img :src="a.previewUrl" :alt="a.name"/>
+      <ul v-if="item.attachments.length" class="attachment-list">
+        <li v-for="a in item.attachments" :key="a.id">
+          <figure v-if="isImage(a.mime)" class="attachment-preview">
+            <img v-if="a.previewUrl" :src="a.previewUrl" :alt="a.name"/>
             <figcaption><a class="text-button" href="#" @click.prevent="downloadAttachment(item,a)">{{a.name}} · {{attachmentSize(a.size)}}</a></figcaption>
           </figure>
           <button v-else class="text-button" :disabled="busy||a.scanStatus!=='CLEAN'" @click="downloadAttachment(item,a)"><span>{{a.name}}</span><span class="muted">{{attachmentSize(a.size)}}</span></button>

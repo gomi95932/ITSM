@@ -33,7 +33,8 @@ export class SystemSuggestionsController {
     if(!Number.isSafeInteger(page)||page<1||page>100000)throw new BadRequestException();
     const select=`SELECT s.id,s.subject,s.description,s.created_at AS "createdAt",s.outcome,
       s.handled_at AS "handledAt",author.display_name AS "submittedBy",handler.display_name AS "handledBy",
-      (SELECT count(*)::integer FROM suggestion_attachments a WHERE a.suggestion_id=s.id) AS "attachmentCount"
+      COALESCE((SELECT json_agg(json_build_object('id',a.id,'name',a.name,'mime',a.mime,'size',a.size,'scanStatus',a.scan_status)
+        ORDER BY a.created_at,a.id) FROM suggestion_attachments a WHERE a.suggestion_id=s.id),'[]'::json) AS attachments
       FROM system_suggestions s JOIN employees author ON author.id=s.submitted_by
       LEFT JOIN employees handler ON handler.id=s.handled_by`;
     const result=isAdmin
