@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue';
-import { Check, ChevronLeft, ChevronRight, Paperclip, Plus, RefreshCw, X } from 'lucide-vue-next';
+import { Check, ChevronLeft, ChevronRight, Paperclip, Plus, RefreshCw, Square, X } from 'lucide-vue-next';
 import { api, errorText } from '../api';
 import { formatDate } from '../labels';
 import { createRequestKey } from '../request-key';
 import ContentBoundary from './ContentBoundary.vue';
 import { attachmentAccept, attachmentMime, attachmentSize } from '../ticket-attachments';
 import { readSuggestionAttachment, uploadSuggestionAttachment } from '../suggestion-attachments';
+import { captureScreenToFile } from '../screen-capture';
 
 type Suggestion = {
   id:string; subject:string; description:string; createdAt:string; submittedBy:string;
@@ -49,6 +50,16 @@ function selectFiles(event:Event) {
   }
   attachmentError.value=issues.join(' ');
   input.value='';
+}
+
+async function captureScreen() {
+  const config=attachmentConfig.value;
+  if(!config?.configured||busy.value)return;
+  const file=await captureScreenToFile();
+  if(!file){attachmentError.value='截屏失败或已被取消，也可以按 Cmd+Shift+4 截图后直接粘贴到建议框。';return;}
+  if(attachments.value.length>=5){attachmentError.value='每条建议最多添加 5 个附件。';return;}
+  attachments.value.push({id:createRequestKey(),file,state:'ready'});
+  attachmentError.value='';
 }
 
 function pasteScreenshot(event:ClipboardEvent) {
@@ -142,7 +153,8 @@ async function complete(item:Suggestion) {
       <label>改进建议<textarea v-model="description" required maxlength="2000" rows="4" :disabled="busy" @paste="pasteScreenshot"/></label>
       <div v-if="attachmentConfig?.configured" class="draft-attachments">
         <label><span><Paperclip :size="16"/> 添加附件</span><input type="file" multiple :accept="attachmentAccept" @change="selectFiles"/></label>
-        <p class="caption">最多 5 个附件，每个不超过 {{attachmentSize(attachmentConfig.maxBytes)}}。可在描述框粘贴 PNG 或 JPG 截图。</p>
+        <button type="button" class="secondary" :disabled="busy" @click="captureScreen"><Square :size="16"/> 一键截屏</button>
+        <p class="caption">最多 5 个附件，每个不超过 {{attachmentSize(attachmentConfig.maxBytes)}}。可点“一键截屏”，或在建议框粘贴 PNG/JPG 截图。</p>
         <p v-if="attachmentError" class="error-banner" role="alert">{{attachmentError}}</p>
         <ul v-if="attachments.length"><li v-for="(item,index) in attachments" :key="item.id"><span>{{item.file.name}} · {{attachmentSize(item.file.size)}}</span><button type="button" class="icon-button" :title="'移除 '+item.file.name" :aria-label="'移除 '+item.file.name" @click="attachments.splice(index,1)"><X :size="16"/></button></li></ul>
       </div>
