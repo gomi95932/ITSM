@@ -1,20 +1,26 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue';
-import { Check, ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-vue-next';
+import { Check, ChevronLeft, ChevronRight, Paperclip, Plus, RefreshCw, X } from 'lucide-vue-next';
 import { api, errorText } from '../api';
 import { formatDate } from '../labels';
 import { createRequestKey } from '../request-key';
 import ContentBoundary from './ContentBoundary.vue';
+import { attachmentAccept, attachmentMime, attachmentSize } from '../ticket-attachments';
+import { readSuggestionAttachment, uploadSuggestionAttachment } from '../suggestion-attachments';
 
 type Suggestion = {
   id:string; subject:string; description:string; createdAt:string; submittedBy:string;
-  handledBy:string|null; handledAt:string|null; outcome:string|null;
+  handledBy:string|null; handledAt:string|null; outcome:string|null; attachmentCount:number;
 };
 const base='/admin/system-suggestions';
 const items=ref<Suggestion[]>([]),error=ref(''),notice=ref(''),busy=ref(false),loading=ref(false);
 const page=ref(1),hasMore=ref(false),isAdmin=ref(false);
 const creating=ref(false),subject=ref(''),description=ref(''),contentSafe=ref(false),id=ref(createRequestKey());
 const selected=ref(''),outcome=ref(''),outcomeSafe=ref(false);
+const attachmentConfig=ref<{configured:boolean;maxBytes:number}>();
+const attachments=ref<{id:string;file:File;state:'ready'|'uploaded'|'failed'|'blocked';message?:string}[]>([]);
+const attachmentError=ref('');
+const openedAttachments=ref<{suggestionId:string;items:{id:string;name:string;mime:string;size:number;scanStatus:string}[]}|undefined>();
 watch([subject,description],()=>{id.value=createRequestKey();contentSafe.value=false;});
 watch(outcome,()=>{outcomeSafe.value=false;});
 
@@ -26,14 +32,75 @@ async function load(next=page.value) {
   } catch(e) {error.value=errorText(e);}
   finally {loading.value=false;}
 }
-onMounted(()=>load());
+async function loadAttachmentConfig() {
+  try {attachmentConfig.value=await api<typeof attachmentConfig.value>('/attachment-config');}
+  catch {attachmentConfig.value={configured:false,maxBytes:0};}
+}
+onMounted(()=>{void load();void loadAttachmentConfig();});
+
+function selectFiles(event:Event) {
+  const input=event.target as HTMLInputElement,config=attachmentConfig.value;
+  const issues:string[]=[];
+  if(!config?.configured||!input.files)return;
+  for(const file of Array.from(input.files)) {
+    if(attachments.value.length>=5){issues.push('每条建议最多添加 5 个附件。');break;}
+    if(!attachmentMime(file)||file.size<1||file.size>config.maxBytes){issues.push(`${file.name} 的格式或大小不符合要求。`);continue;}
+    attachments.value.push({id:createRequestKey(),file,state:'ready'});
+  }
+  attachmentError.value=issues.join(' ');
+  input.value='';
+}
+
+function pasteScreenshot(event:ClipboardEvent) {
+  const config=attachmentConfig.value;
+  if(!config?.configured)return;
+  const file=Array.from(event.clipboardData?.items??[]).find(item=>item.type==='image/png'||item.type==='image/jpeg')?.getAsFile();
+  if(!file)return;
+  if(attachments.value.length>=5){attachmentError.value='每条建议最多添加 5 个附件。';return;}
+  if(!attachmentMime(file)||file.size<1||file.size>config.maxBytes){attachmentError.value='截图格式或大小不符合要求。';return;}
+  const named=new File([file],`screenshot-${new Date().toISOString().replace(/[:.]/g,'-')}.${file.type==='image/png'?'png':'jpg'}`,{type:file.type});
+  attachments.value.push({id:createRequestKey(),file:named,state:'ready'});
+  attachmentError.value='';
+}
+
+async function uploadPendingAttachments(suggestionId:string) {
+  const config=attachmentConfig.value;
+  if(!config?.configured)return;
+  for(const item of attachments.value) {
+    if(item.state==='uploaded'||item.state==='blocked')continue;
+    try {
+      const state=await uploadSuggestionAttachment(suggestionId,item.file,config.maxBytes);
+      item.state=state==='CLEAN'?'uploaded':'blocked';
+      item.message=state==='CLEAN'?undefined:'附件未通过安全检查';
+    } catch(e) {item.state='failed';item.message=errorText(e);}
+  }
+}
+
+async function toggleAttachments(item:Suggestion) {
+  if(openedAttachments.value?.suggestionId===item.id){openedAttachments.value=undefined;return;}
+  try {
+    const data=await api<{items:{id:string;name:string;mime:string;size:number;scanStatus:string}[]}>(`${base}/${item.id}/attachments`);
+    openedAttachments.value={suggestionId:item.id,items:data.items};
+  } catch(e) {error.value=errorText(e);}
+}
+
+async function downloadAttachment(item:Suggestion,attachment:{id:string;name:string}) {
+  try {
+    const blob=await readSuggestionAttachment(item.id,attachment.id);
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement('a');
+    link.href=url;link.download=attachment.name;link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch(e) {error.value=errorText(e);}
+}
 
 async function create() {
   if(busy.value||!contentSafe.value||!subject.value.trim()||!description.value.trim())return;
   busy.value=true;error.value='';notice.value='';
   try {
-    await api(base,{method:'POST',body:{id:id.value,subject:subject.value,description:description.value,contentClass:'GENERAL'}});
-    creating.value=false;subject.value='';description.value='';notice.value='建议已提交。';await load(1);
+    const result=await api<{id:string}>(base,{method:'POST',body:{id:id.value,subject:subject.value,description:description.value,contentClass:'GENERAL'}});
+    await uploadPendingAttachments(result.id);
+    creating.value=false;subject.value='';description.value='';attachments.value=[];notice.value='建议已提交。';await load(1);
   } catch(e) {error.value=errorText(e);}
   finally {busy.value=false;}
 }
@@ -61,7 +128,13 @@ async function complete(item:Suggestion) {
     <p v-if="notice" class="muted" role="status">{{notice}}</p>
     <form v-if="creating" class="detail-section action-form" @submit.prevent="create">
       <label>建议标题<input v-model="subject" required maxlength="120" :disabled="busy"/></label>
-      <label>改进建议<textarea v-model="description" required maxlength="2000" rows="4" :disabled="busy"/></label>
+      <label>改进建议<textarea v-model="description" required maxlength="2000" rows="4" :disabled="busy" @paste="pasteScreenshot"/></label>
+      <div v-if="attachmentConfig?.configured" class="draft-attachments">
+        <label><span><Paperclip :size="16"/> 添加附件</span><input type="file" multiple :accept="attachmentAccept" @change="selectFiles"/></label>
+        <p class="caption">最多 5 个附件，每个不超过 {{attachmentSize(attachmentConfig.maxBytes)}}。可在描述框粘贴 PNG 或 JPG 截图。</p>
+        <p v-if="attachmentError" class="error-banner" role="alert">{{attachmentError}}</p>
+        <ul v-if="attachments.length"><li v-for="(item,index) in attachments" :key="item.id"><span>{{item.file.name}} · {{attachmentSize(item.file.size)}}</span><button type="button" class="icon-button" :title="'移除 '+item.file.name" :aria-label="'移除 '+item.file.name" @click="attachments.splice(index,1)"><X :size="16"/></button></li></ul>
+      </div>
       <ContentBoundary v-model="contentSafe"/>
       <div class="form-footer"><button class="primary" type="submit" :disabled="busy||!contentSafe"><Check :size="16"/>提交建议</button></div>
     </form>
@@ -70,6 +143,10 @@ async function complete(item:Suggestion) {
       <div class="section-heading"><h2>{{item.subject}}</h2><span class="status">{{item.handledAt?'已处理':'待处理'}}</span></div>
       <p class="muted">{{item.submittedBy}} · {{formatDate(item.createdAt)}}</p>
       <p class="multiline">{{item.description}}</p>
+      <button v-if="item.attachmentCount" class="text-button" :disabled="busy" @click="toggleAttachments(item)"><Paperclip :size="15"/>{{item.attachmentCount}} 个附件</button>
+      <ul v-if="openedAttachments?.suggestionId===item.id" class="attachment-list">
+        <li v-for="a in openedAttachments.items" :key="a.id"><button class="text-button" :disabled="busy||a.scanStatus!=='CLEAN'" @click="downloadAttachment(item,a)"><span>{{a.name}}</span><span class="muted">{{attachmentSize(a.size)}}</span></button></li>
+      </ul>
       <template v-if="item.handledAt">
         <p class="muted">处理人 {{item.handledBy}} · {{formatDate(item.handledAt)}}</p>
         <p class="multiline">{{item.outcome}}</p>
@@ -94,4 +171,13 @@ async function complete(item:Suggestion) {
 <style scoped>
 h2 {min-width:0;overflow-wrap:anywhere}
 .multiline {overflow-wrap:anywhere}
+.draft-attachments{margin-top:10px}
+.draft-attachments input{max-width:100%}
+.draft-attachments ul{list-style:none;padding:0}
+.draft-attachments li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0}
+.draft-attachments li span{min-width:0;overflow-wrap:anywhere}
+.attachment-list{list-style:none;padding:0;margin:8px 0}
+.attachment-list li{display:flex;align-items:center;gap:8px;padding:3px 0}
+.attachment-list li button{display:flex;align-items:center;gap:8px;min-width:0}
+.attachment-list li span:first-child{min-width:0;overflow-wrap:anywhere}
 </style>
