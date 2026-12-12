@@ -20,7 +20,7 @@ const selected=ref(''),outcome=ref(''),outcomeSafe=ref(false);
 const attachmentConfig=ref<{configured:boolean;maxBytes:number}>();
 const attachments=ref<{id:string;file:File;state:'ready'|'uploaded'|'failed'|'blocked';message?:string}[]>([]);
 const attachmentError=ref('');
-const openedAttachments=ref<{suggestionId:string;items:{id:string;name:string;mime:string;size:number;scanStatus:string}[]}|undefined>();
+const openedAttachments=ref<{suggestionId:string;items:{id:string;name:string;mime:string;size:number;scanStatus:string;previewUrl?:string}[]}|undefined>();
 watch([subject,description],()=>{id.value=createRequestKey();contentSafe.value=false;});
 watch(outcome,()=>{outcomeSafe.value=false;});
 
@@ -81,7 +81,18 @@ async function toggleAttachments(item:Suggestion) {
   try {
     const data=await api<{items:{id:string;name:string;mime:string;size:number;scanStatus:string}[]}>(`${base}/${item.id}/attachments`);
     openedAttachments.value={suggestionId:item.id,items:data.items};
+    for(const a of openedAttachments.value.items) if(isImage(a.mime)) void loadPreview(item,a);
   } catch(e) {error.value=errorText(e);}
+}
+
+function isImage(mime:string){return mime==='image/png'||mime==='image/jpeg';}
+
+async function loadPreview(item:Suggestion,attachment:{id:string;name:string;mime:string;size:number;scanStatus:string;previewUrl?:string}) {
+  if(attachment.previewUrl||attachment.scanStatus!=='CLEAN')return;
+  try {
+    const blob=await readSuggestionAttachment(item.id,attachment.id);
+    attachment.previewUrl=URL.createObjectURL(blob);
+  } catch {attachment.previewUrl=undefined;}
 }
 
 async function downloadAttachment(item:Suggestion,attachment:{id:string;name:string}) {
@@ -145,7 +156,13 @@ async function complete(item:Suggestion) {
       <p class="multiline">{{item.description}}</p>
       <button v-if="item.attachmentCount" class="text-button" :disabled="busy" @click="toggleAttachments(item)"><Paperclip :size="15"/>{{item.attachmentCount}} 个附件</button>
       <ul v-if="openedAttachments?.suggestionId===item.id" class="attachment-list">
-        <li v-for="a in openedAttachments.items" :key="a.id"><button class="text-button" :disabled="busy||a.scanStatus!=='CLEAN'" @click="downloadAttachment(item,a)"><span>{{a.name}}</span><span class="muted">{{attachmentSize(a.size)}}</span></button></li>
+        <li v-for="a in openedAttachments.items" :key="a.id">
+          <figure v-if="isImage(a.mime)&&a.previewUrl" class="attachment-preview">
+            <img :src="a.previewUrl" :alt="a.name"/>
+            <figcaption><a class="text-button" href="#" @click.prevent="downloadAttachment(item,a)">{{a.name}} · {{attachmentSize(a.size)}}</a></figcaption>
+          </figure>
+          <button v-else class="text-button" :disabled="busy||a.scanStatus!=='CLEAN'" @click="downloadAttachment(item,a)"><span>{{a.name}}</span><span class="muted">{{attachmentSize(a.size)}}</span></button>
+        </li>
       </ul>
       <template v-if="item.handledAt">
         <p class="muted">处理人 {{item.handledBy}} · {{formatDate(item.handledAt)}}</p>
@@ -180,4 +197,7 @@ h2 {min-width:0;overflow-wrap:anywhere}
 .attachment-list li{display:flex;align-items:center;gap:8px;padding:3px 0}
 .attachment-list li button{display:flex;align-items:center;gap:8px;min-width:0}
 .attachment-list li span:first-child{min-width:0;overflow-wrap:anywhere}
+.attachment-preview{margin:6px 0;min-width:0}
+.attachment-preview img{display:block;max-width:100%;max-height:280px;border-radius:6px;border:1px solid #e5e7eb;object-fit:contain;background:#fff}
+.attachment-preview figcaption{margin-top:4px}
 </style>
