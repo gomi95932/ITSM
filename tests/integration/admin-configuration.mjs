@@ -88,6 +88,23 @@ try{
   const input={id:randomUUID(),expectedVersion:current.version,config,...basis};
   assert.equal((await structure.propose(admin,input,true)).status,'APPROVED');
   assert.equal((await pool.query('SELECT 1 FROM group_memberships WHERE employee_id=$1 AND group_id=$2',['employee-2',group])).rowCount,1);
+  const scopedPeople=await structure.people(employee,'employee-2','admin-position');
+  assert.deepEqual(scopedPeople.items.map(person=>person.id),['employee-2']);
+  assert.equal((await structure.people(employee,'agent-3','admin-position')).items.length,0,
+    'group leads may search only members in their managed position group');
+  const searchIds=Array.from({length:55},(_,index)=>`pagination-fixture-${String(index).padStart(2,'0')}`);
+  await pool.query('INSERT INTO employees(id,display_name) SELECT id,\'Pagination Fixture \'||right(id,2) FROM unnest($1::text[]) AS u(id)',[searchIds]);
+  await pool.query('INSERT INTO group_memberships(group_id,employee_id) SELECT $1,id FROM unnest($2::text[]) AS u(id)',[group,searchIds]);
+  const firstPage=await structure.people(employee,'pagination fixture','admin-position');
+  assert.equal(firstPage.items.length,50);assert.equal(firstPage.hasMore,true);assert.equal(firstPage.nextOffset,50);
+  const secondPage=await structure.people(employee,'pagination fixture','admin-position',firstPage.nextOffset);
+  assert.equal(secondPage.items.length,5);assert.equal(secondPage.hasMore,false);assert.equal(secondPage.nextOffset,55);
+  assert.equal(new Set([...firstPage.items,...secondPage.items].map(person=>person.id)).size,55,
+    'group lead search pagination is stable and has no duplicate people');
+  const globalSearch=await structure.people(admin,searchIds[54]);
+  assert.deepEqual(globalSearch.items.map(person=>person.id),[searchIds[54]],
+    'platform administrators can search active employees regardless of group membership');
+  await assert.rejects(structure.people(employee,'employee-2','desk'));
   assert.equal((await structure.appointments(admin)).canApply,true);
   assert.ok((await structure.appointments(admin)).people.some(p=>p.id===admin.id));
   assert.equal((await structure.appointments(admin)).items.find(a=>a.employeeId===admin.id).validTo,null);
@@ -121,7 +138,13 @@ try{
   const beforeFailure=await snapshot();
   const uncovered=structuredClone(current.config);
   uncovered.appointments.forEach(a=>{a.enabled=false;});
-  await fails(structure.propose(admin,{id:randomUUID(),expectedVersion:current.version,config:uncovered,...basis},true),'SERVICE_STRUCTURE_COVERAGE_REQUIRED');
+  await assert.rejects(structure.propose(admin,{id:randomUUID(),expectedVersion:current.version,config:uncovered,...basis},true),error=>{
+    const response=error.getResponse();
+    assert.equal(response.code,'SERVICE_STRUCTURE_COVERAGE_REQUIRED');
+    const gap=response.affectedServices.find(item=>item.serviceCode===catalogChange.code);
+    assert.equal(gap.existing,false);assert.equal(gap.positionName,'Service engineer');assert.equal(gap.serviceName,catalogChange.name);
+    return true;
+  });
   assert.equal(await snapshot(),beforeFailure,'no-coverage publish rolls back proposal and all audit');
   const invalid=structuredClone(current.config);invalid.appointments.push(appointment('inactive-test'));
   await pool.query("INSERT INTO employees(id,display_name,active) VALUES('inactive-test','Inactive fixture',false)");

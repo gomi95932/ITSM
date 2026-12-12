@@ -8,7 +8,7 @@ const auth=(h:H)=>({devUser:h['x-dev-user'],cookie:h.cookie,csrf:h['x-csrf-token
 export class ServiceStructureController {
   constructor(private readonly auth:AuthService,private readonly structure:ServiceStructureService){}
   @Get() async list(@Headers() h:H){return this.structure.list(await this.auth.identity(auth(h)));}
-  @Get('people') async people(@Headers() h:H,@Query('q') q?:string){return this.structure.people(await this.auth.identity(auth(h)),q);}
+  @Get('people') async people(@Headers() h:H,@Query('q') q?:string,@Query('positionId') positionId?:string,@Query('offset') offset?:string){return this.structure.people(await this.auth.identity(auth(h)),q,positionId,offset);}
   @Get('catalog') async catalog(@Headers() h:H){return this.structure.catalog(await this.auth.identity(auth(h)));}
   @Get('appointments') async appointments(@Headers() h:H){return this.structure.appointments(await this.auth.identity(auth(h)));}
   @Post('appointments') async proposeAppointment(@Headers() h:H,@Body() body:unknown){return this.structure.proposeAppointment(await this.auth.identity(auth(h),true),body);}

@@ -45,8 +45,28 @@ for(const [viewport,width,height] of [['desktop',1440,1000],['mobile',390,844]] 
     await expect(page.getByRole('textbox',{name:'变更或撤销原因'})).toHaveCount(0);
     await expect(page.getByRole('row').filter({hasText:`Engineer ${viewport}`}).filter({hasText:'演示配置管理员一'})).toHaveCount(1);
     await expect(page.getByRole('row').filter({hasText:`Engineer ${viewport}`}).filter({hasText:'演示配置管理员一'})).toContainText('长期有效');
-    await page.getByRole('button',{name:'维护',exact:true}).first().click();
+    await page.getByRole('row').filter({hasText:`Engineer ${viewport}`}).filter({hasText:'服务台工程师'}).getByRole('button',{name:'维护',exact:true}).click();
     await expect(page.getByLabel('开始时间',{exact:true})).not.toHaveValue('');
     await expect(page.getByRole('button',{name:'保存并生效',exact:true})).toBeDisabled();
+    await page.getByRole('textbox',{name:'变更或撤销原因'}).fill(`Stale appointment draft ${viewport}`);
+    await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
+    const latest=await page.request.get('/api/v1/admin/service-structure',{headers:{'x-dev-user':'demo-admin-2'}});
+    expect(latest.ok()).toBe(true);const changed=await latest.json();
+    const assigned=changed.config.appointments.find((item:{positionId:string;employeeId:string})=>item.positionId===`position-${suffix}`);
+    assigned.employeeId='agent-2';
+    const published=await page.request.post('/api/v1/admin/service-structure/apply',{headers:{'x-dev-user':'demo-admin-2'},data:{id:randomUUID(),
+      expectedVersion:changed.version,config:changed.config,reason:`Concurrent edit ${viewport}`,contentClass:'GENERAL'}});
+    expect(published.ok()).toBe(true);
+    if(viewport==='desktop'){
+      await page.getByRole('button',{name:'保存并生效',exact:true}).click();
+    }else{
+      await page.getByRole('button',{name:'刷新',exact:true}).click();
+    }
+    await expect(page.getByRole('alert')).toContainText('服务组织已更新');
+    await expect(page.getByRole('alert')).toContainText('人员已改为应用支持工程师');
+    await expect(page.getByRole('button',{name:'立即撤销任职',exact:true})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'保存并生效',exact:true})).toBeDisabled();
+    await page.getByRole('button',{name:'取消',exact:true}).click();
+    await expect(page.getByRole('row').filter({hasText:`Engineer ${viewport}`}).filter({hasText:'应用支持工程师'})).toContainText('主责');
   });
 }

@@ -5,7 +5,7 @@ export function devUser() { return sessionStorage.getItem('itsm-dev-user') ?? 'e
 let development = false;
 export function useDevelopment(value: boolean) { development = value; }
 export class ApiError extends Error {
-  constructor(public status: number,public code: string,public appointmentId?:string) { super(code); }
+  constructor(public status: number,public code: string,public appointmentId?:string,public details?:unknown) { super(code); }
 }
 export async function api<T>(path: string,options: { method?: string; body?: unknown; key?: string; signal?:AbortSignal } = {}): Promise<T> {
   const response = await fetch(`/api/v1${path}`,{
@@ -19,7 +19,7 @@ export async function api<T>(path: string,options: { method?: string; body?: unk
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(response.status,data.code ?? 'REQUEST_FAILED',
-    typeof data.appointmentId==='string'?data.appointmentId:undefined);
+    typeof data.appointmentId==='string'?data.appointmentId:undefined,data);
   return data as T;
 }
 export async function attachmentRequest(url:string,method:'GET'|'PUT',headers:Record<string,string>,body?:Blob,signal?:AbortSignal):Promise<Response> {
@@ -223,5 +223,13 @@ export const messages: Record<string,string> = {
   KNOWLEDGE_FEEDBACK_ALREADY_SUBMITTED:'你已反馈过此版本，请重新打开知识查看。',
 };
 export function errorText(error: unknown): string {
+  if(error instanceof ApiError&&error.code==='SERVICE_STRUCTURE_COVERAGE_REQUIRED'){
+    const gaps=(error.details as {affectedServices?:{serviceCode:string;serviceName:string;positionName:string;existing:boolean}[]}|undefined)?.affectedServices;
+    if(gaps?.length){
+      const describe=(existing:boolean)=>gaps.filter(g=>g.existing===existing).map(g=>`${g.serviceName}（${g.serviceCode}，${g.positionName}）`).join('；');
+      const added=describe(false),previous=describe(true);
+      return [added&&`本次新增缺岗：${added}。`,previous&&`原有缺岗：${previous}。`,'请先在上述主责岗位补充有效主责或备岗，协办岗位不能替代。'].join('');
+    }
+  }
   return error instanceof ApiError ? messages[error.code] ?? `操作未完成（${error.status}），请检查后重试。` : '网络连接失败，请检查网络后重试。';
 }

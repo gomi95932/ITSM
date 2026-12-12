@@ -99,7 +99,10 @@ async function load(quiet=false){
       notices.value=result.items;notificationMode.value=result.mode;
     }else if(['mine','queue'].includes(view.value)){
       const result=await api<TicketListResponse>(`/tickets?mine=${view.value!=='queue'}&page=${page.value}&size=20${view.value==='queue'?`&queue=${workQueue.value}`:''}${filter.value?`&status=${filter.value}`:''}`);
-      if(current!==generation)return;tickets.value=result.items;total.value=result.total;counts.value=result.counts;
+      if(current!==generation)return;
+      const lastPage=Math.max(1,Math.ceil(result.total/20));
+      if(page.value>lastPage){page.value=lastPage;return;}
+      tickets.value=result.items;total.value=result.total;counts.value=result.counts;
       workQueues.value=result.workQueues??emptyWorkQueues();
     }
   }catch(e){if(current===generation)error.value=errorText(e);}finally{if(current===generation)loading.value=false;}

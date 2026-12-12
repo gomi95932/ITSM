@@ -15,12 +15,14 @@ import { directorySettings,synchronizeDirectory } from './directory-sync.js';
 import { dingtalkPilotUsers } from './dingtalk-pilot.js';
 import { recoverOwnership } from './ownership-recovery.js';
 import {expireAssignments} from './assignment-expiry.js';
+import {TaskScheduler} from './task-scheduler.js';
 import {maintainAutomaticDispatch,maintainTriage} from '@itsm/workflow';
 
 const db = new Pool({ host:process.env.DB_HOST ?? 'db',database:process.env.DB_NAME ?? 'itsm',user:process.env.DB_USER ?? 'itsm',password:process.env.DB_PASSWORD,
   application_name:'itsm-worker',connectionTimeoutMillis:5000,statement_timeout:30000 });
 let stopped = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
+const scheduler=new TaskScheduler(Date.now,name=>console.error(`ITSM worker task failed: ${name}`));
 let access: { token:string; expires:number } | undefined;
 const mode = process.env.NOTIFICATION_MODE ?? 'disabled';
 const pilotUserIds=dingtalkPilotUsers(process.env);
@@ -159,28 +161,61 @@ async function timers() {
     await client.query("DELETE FROM intake_rate_limits WHERE bucket<now()-interval '1 day'");
   });
 }
-let ticks = 0;
-async function tick() {
-  timer=undefined;
-  try {
-    scheduleDirectory();
-    await maintainAutomaticDispatch(db);
-    await recoverOwnership(db,record);
-    await maintainTriage(db);
-    if (ticks++ % 15 === 0) { await expireAssignments(db,record); await priorityReviewTimers(); await maintainRequestApprovals(db); await maintainRequestFulfillments(db); await maintainFulfillmentAttention(db,fulfillmentReminders); await maintainWaitingFollowUps(db); await timers(); }
-    if(approvalProvider)for(let i=0;i<5&&!stopped;i++)if(!await processNextRequestApproval(db,approvalProvider))break;
-    if(approvalProvider&&process.env.ENABLE_MANUAL_REQUEST_DELIVERY==='true')
-      for(let i=0;i<5&&!stopped;i++)if(!await processNextRequestDelivery(db,approvalProvider))break;
+async function dispatchNotifications(){
     await expandPendingNotifications(db);
     await refreshFulfillmentNotificationAudiences(db);
     await refreshWaitingNotificationAudiences(db);
-    for (let i=0;i<10 && !stopped;i++) if (!await deliverNotification(notificationOptions)) break;
-    await writeFile('/tmp/itsm-worker-heartbeat', String(Date.now()), { mode:0o600 });
-  }
-  catch { console.error('ITSM worker cycle failed; retrying without logging payloads'); }
-  finally { if (!stopped) timer = setTimeout(() => { void tick(); },2000); else { await directoryTask; await db.end(); } }
+    const deadline=Date.now()+20000;
+    for(let i=0;i<10&&!stopped&&Date.now()<deadline;i++)if(!await deliverNotification(notificationOptions))break;
 }
-function shutdown() { stopped=true; if (timer) { clearTimeout(timer); void (async()=>{await directoryTask;await db.end();})(); } }
+async function dispatchApprovals(){
+  if(!approvalProvider)return;
+  const deadline=Date.now()+20000;
+  for(let i=0;i<5&&!stopped&&Date.now()<deadline;i++)if(!await processNextRequestApproval(db,approvalProvider))break;
+  if(process.env.ENABLE_MANUAL_REQUEST_DELIVERY==='true')
+    for(let i=0;i<5&&!stopped&&Date.now()<deadline;i++)if(!await processNextRequestDelivery(db,approvalProvider))break;
+}
+let queueStatus:unknown;
+async function measureQueues(){
+  queueStatus=(await db.query(`SELECT count(*) FILTER (WHERE d.state<>'REVIEW_REQUIRED')::int AS pending,
+    coalesce(extract(epoch FROM (now()-min(o.created_at) FILTER (WHERE d.state<>'REVIEW_REQUIRED'))),0)::float AS "oldestAgeSeconds",
+    count(*) FILTER (WHERE d.state='REVIEW_REQUIRED')::int AS "reviewRequired",
+    (SELECT count(*)::int FROM automatic_dispatch_attempts WHERE state='PENDING' AND due_at<=now()) AS "overdueOffers",
+    (SELECT coalesce(extract(epoch FROM (now()-min(due_at))),0)::float FROM automatic_dispatch_attempts
+      WHERE state='PENDING' AND due_at<=now()) AS "oldestOverdueOfferSeconds",now() AS "sampledAt"
+    FROM notification_deliveries d JOIN outbox_events o ON o.id=d.outbox_id
+    WHERE d.state IN ('PENDING','DISPATCHING','SENDING','REVIEW_REQUIRED')`)).rows[0];
+}
+for(const task of [
+  {name:'notification-dispatch',intervalMs:2000,run:dispatchNotifications},
+  {name:'oa-approval-dispatch',intervalMs:2000,run:dispatchApprovals},
+  {name:'automatic-dispatch',intervalMs:2000,run:()=>maintainAutomaticDispatch(db)},
+  {name:'ownership-recovery',intervalMs:2000,run:()=>recoverOwnership(db,record)},
+  {name:'triage-maintenance',intervalMs:2000,run:()=>maintainTriage(db)},
+  {name:'assignment-expiry',intervalMs:30000,run:()=>expireAssignments(db,record)},
+  {name:'priority-review',intervalMs:30000,run:priorityReviewTimers},
+  {name:'request-approval-maintenance',intervalMs:30000,run:()=>maintainRequestApprovals(db)},
+  {name:'request-fulfillment-maintenance',intervalMs:30000,run:()=>maintainRequestFulfillments(db)},
+  {name:'fulfillment-attention',intervalMs:30000,run:()=>maintainFulfillmentAttention(db,fulfillmentReminders)},
+  {name:'waiting-follow-up',intervalMs:30000,run:()=>maintainWaitingFollowUps(db)},
+  {name:'sla-and-auto-close',intervalMs:30000,run:timers},
+  {name:'queue-metrics',intervalMs:30000,run:measureQueues},
+])scheduler.add(task);
+let tickTask:Promise<void>|undefined;
+async function tick() {
+  timer=undefined;
+  if(stopped)return;
+  scheduleDirectory();scheduler.tick();
+  await writeFile('/tmp/itsm-worker-status.json',JSON.stringify({tasks:scheduler.snapshot(),notifications:queueStatus}),{mode:0o600}).catch(()=>{});
+  const heartbeat=scheduler.heartbeat(['automatic-dispatch','sla-and-auto-close']);
+  if(heartbeat!==undefined)await writeFile('/tmp/itsm-worker-heartbeat',String(heartbeat),{mode:0o600}).catch(()=>{});
+  if(!stopped)timer=setTimeout(()=>{tickTask=tick();},2000);
+}
+let shutdownTask:Promise<void>|undefined;
+function shutdown() {
+  stopped=true;if(timer)clearTimeout(timer);
+  shutdownTask??=(async()=>{await tickTask;await scheduler.stop();await directoryTask;await db.end();})();
+}
 process.once('SIGTERM',shutdown); process.once('SIGINT',shutdown);
 console.log(`ITSM worker started; notification mode: ${mode}`);
-void tick();
+tickTask=tick();

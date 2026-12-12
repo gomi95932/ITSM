@@ -60,8 +60,9 @@ export class ServiceStructureService {
       AND ${ROLE_EFFECTIVE_SQL}`,[actor.id])).rows.map(r=>r.group_id);
     if(!groups.length&&!isAdmin)throw new NotFoundException();
     const current=await this.current(client),positions=current.config.positions.filter(p=>groups.includes(p.groupId));
-    const appointees=[...new Set(current.config.appointments.map(a=>a.employeeId))];
-    return {version:current.version,canApply:isAdmin,positions,items:current.config.appointments.filter(a=>positions.some(p=>p.id===a.positionId)),
+    const items=current.config.appointments.filter(a=>positions.some(p=>p.id===a.positionId));
+    const appointees=[...new Set(items.map(a=>a.employeeId))];
+    return {version:current.version,canApply:isAdmin,positions,items,
       people:(await client.query(`SELECT id,name,groups FROM (
         (SELECT e.id,e.display_name AS name,ARRAY(SELECT group_id FROM group_memberships WHERE employee_id=e.id) AS groups
           FROM employees e WHERE e.active AND ($2 OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.employee_id=e.id AND m.group_id=ANY($1::text[])))
@@ -135,16 +136,33 @@ export class ServiceStructureService {
     });
   }
 
-  async people(actor:Identity,q:unknown){
-    await this.admin(this.db.pool,actor.id);
-    if(typeof q!=='string'||q.length>100)throw new BadRequestException({code:'INVALID_SERVICE_STRUCTURE'});
-    if(q.trim().length<2)return {items:[],hasMore:false};
-    const people=await this.db.pool.query(`SELECT e.id,e.display_name AS name,
-      ARRAY(SELECT m.group_id FROM group_memberships m WHERE m.employee_id=e.id ORDER BY m.group_id) AS groups,
+  async people(actor:Identity,q:unknown,positionId?:unknown,rawOffset?:unknown){
+    if(typeof q!=='string'||q.length>100||typeof rawOffset!=='undefined'&&!/^\d+$/.test(String(rawOffset)))throw new BadRequestException({code:'INVALID_SERVICE_STRUCTURE'});
+    const term=q.trim();
+    const offset=Number(rawOffset??0);
+    if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw new BadRequestException({code:'INVALID_SERVICE_STRUCTURE'});
+    return this.db.transaction(async client=>{
+    await client.query('SELECT pg_advisory_xact_lock_shared($1)',[ROLE_AUTHORIZATION_LOCK]);
+    let groupScope:string[]|null=null;
+    const isAdmin=!!(await client.query(`SELECT 1 FROM role_bindings r WHERE r.employee_id=$1 AND r.role_code='PLATFORM_ADMIN'
+      AND ${ROLE_EFFECTIVE_SQL}`,[actor.id])).rowCount;
+    if(!isAdmin){
+      if(typeof positionId!=='string'||!positionId)throw new NotFoundException();
+      const structure=await this.current(client),position=structure.config.positions.find(item=>item.id===positionId&&item.enabled);
+      const groups=(await client.query(`SELECT r.group_id FROM role_bindings r WHERE r.employee_id=$1 AND r.role_code='GROUP_LEAD'
+        AND ${ROLE_EFFECTIVE_SQL}`,[actor.id])).rows.map(row=>row.group_id as string);
+      if(!position||!groups.includes(position.groupId))throw new NotFoundException();
+      groupScope=[position.groupId];
+    }
+    if(term.length<2)return {items:[],hasMore:false,nextOffset:0};
+    const people=await client.query(`SELECT e.id,e.display_name AS name,
+      ARRAY(SELECT m.group_id FROM group_memberships m WHERE m.employee_id=e.id AND ($3::text[] IS NULL OR m.group_id=ANY($3::text[])) ORDER BY m.group_id) AS groups,
       EXISTS(SELECT 1 FROM identity_links l WHERE l.employee_id=e.id AND l.corp_id=$2) AS "dingLinked"
       FROM employees e WHERE e.active AND (position(lower($1) IN lower(e.id))>0 OR position(lower($1) IN lower(e.display_name))>0)
-      ORDER BY e.display_name,e.id LIMIT 51`,[q.trim(),process.env.DINGTALK_CORP_ID??'']);
-    return {items:people.rows.slice(0,50),hasMore:people.rows.length>50};
+        AND ($3::text[] IS NULL OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.employee_id=e.id AND m.group_id=ANY($3::text[])))
+      ORDER BY e.display_name,e.id LIMIT 51 OFFSET $4`,[term,process.env.DINGTALK_CORP_ID??'',groupScope,offset]);
+    return {items:people.rows.slice(0,50),hasMore:people.rows.length>50,nextOffset:offset+Math.min(people.rows.length,50)};
+    });
   }
 
   async catalog(actor:Identity){
@@ -155,7 +173,7 @@ export class ServiceStructureService {
     });
   }
 
-  private async validate(client:Client,config:ServiceStructure,previous:ServiceStructure,catalogChange?:ServiceCatalogChange,direct=false):Promise<ServiceStructurePreview[]>{
+  private async validate(client:Client,config:ServiceStructure,previous:ServiceStructure,catalogChange?:ServiceCatalogChange,direct=false,asOf?:number):Promise<ServiceStructurePreview[]>{
     preserveStructureIds(previous,config);
     const options=await this.options(client),groups=new Set(options.groups.map(row=>row.id));
     if(catalogChange){
@@ -188,7 +206,7 @@ export class ServiceStructureService {
         throw new BadRequestException({code:'SERVICE_STRUCTURE_APPOINTMENT_OVERLAP',appointmentId:a.id});
       existing.push(a);periods.set(key,existing);
     }
-    const clock=(await client.query<{now:Date}>('SELECT clock_timestamp() AS now')).rows[0].now.getTime();
+    const clock=asOf??(await client.query<{now:Date}>('SELECT clock_timestamp() AS now')).rows[0].now.getTime();
     return config.mappings.map(mapping=>{
       const service=options.services.find(row=>row.code===mapping.serviceCode),position=positions.get(mapping.primaryPositionId)!;
       if(!service)throw new BadRequestException({code:'SERVICE_STRUCTURE_SERVICE_UNAVAILABLE'});
@@ -297,8 +315,21 @@ export class ServiceStructureService {
             (SELECT to_jsonb(c) FROM service_catalog c WHERE c.code=$2) AS unchanged FROM service_structure_proposals WHERE id=$1`,[id,catalogChange.code]);
           if(!unchanged.rows[0].unchanged)throw new ConflictException({code:'FORM_VERSION_CONFLICT'});
         }
-        const preview=await this.validate(client,config,current.config,catalogChange,direct);
-        if(preview.some(row=>row.enabled&&!row.candidates.length))throw new ConflictException({code:'SERVICE_STRUCTURE_COVERAGE_REQUIRED'});
+        const asOf=(await client.query<{now:Date}>('SELECT clock_timestamp() AS now')).rows[0].now.getTime();
+        const preview=await this.validate(client,config,current.config,catalogChange,direct,asOf);
+        const uncovered=preview.filter(row=>row.enabled&&!row.candidates.length);
+        if(uncovered.length){
+          const existingGaps=new Set(current.config.mappings.filter(m=>m.enabled&&!current.config.appointments.some(a=>
+            a.enabled&&a.positionId===m.primaryPositionId&&Date.parse(a.validFrom)<=asOf&&(a.validTo===null||asOf<Date.parse(a.validTo))
+          )).map(m=>m.serviceCode));
+          const names=new Map((await client.query<{code:string;name:string}>('SELECT code,name FROM service_catalog WHERE code=ANY($1::text[])',[uncovered.map(row=>row.serviceCode)])).rows.map(row=>[row.code,row.name]));
+          if(catalogChange)names.set(catalogChange.code,catalogChange.name);
+          throw new ConflictException({code:'SERVICE_STRUCTURE_COVERAGE_REQUIRED',affectedServices:uncovered.map(row=>({
+            serviceCode:row.serviceCode,serviceName:names.get(row.serviceCode)??row.serviceCode,
+            positionId:row.primaryPositionId,positionName:config.positions.find(p=>p.id===row.primaryPositionId)?.name,
+            groupId:row.groupId,existing:existingGaps.has(row.serviceCode),reason:'NO_CURRENT_APPOINTEE',
+          }))});
+        }
         if(direct)for(const appointment of config.appointments.filter(a=>a.enabled)){
           const position=config.positions.find(p=>p.id===appointment.positionId)!;
           await ensureAdminMembership(client,actor.id,appointment.employeeId,position.groupId,input.reason);
