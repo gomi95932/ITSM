@@ -23,7 +23,7 @@ export async function api<T>(path: string,options: { method?: string; body?: unk
   return data as T;
 }
 export async function attachmentRequest(url:string,method:'GET'|'PUT',headers:Record<string,string>,body?:Blob,signal?:AbortSignal):Promise<Response> {
-  if(!/^\/api\/v1\/tickets\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/content$/i.test(url))throw new ApiError(400,'INVALID_ATTACHMENT');
+  if(!/^\/api\/v1\/(?:tickets\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/content|admin\/system-suggestions\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/content)$/i.test(url))throw new ApiError(400,'INVALID_ATTACHMENT');
   const timeout=AbortSignal.timeout(150_000);
   const response=await fetch(url,{method,credentials:'same-origin',redirect:'error',headers:{...headers,
     ...(development?{'X-Dev-User':devUser()}:{}),...(currentUser?.csrfToken?{'X-CSRF-Token':currentUser.csrfToken}:{})},body,
