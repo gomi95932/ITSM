@@ -16,6 +16,7 @@ import { dingtalkPilotUsers } from './dingtalk-pilot.js';
 import { recoverOwnership } from './ownership-recovery.js';
 import {expireAssignments} from './assignment-expiry.js';
 import {TaskScheduler} from './task-scheduler.js';
+import {checkSlaBatch} from './sla-batch.js';
 import {maintainAutomaticDispatch,maintainTriage} from '@itsm/workflow';
 
 const db = new Pool({ host:process.env.DB_HOST ?? 'db',database:process.env.DB_NAME ?? 'itsm',user:process.env.DB_USER ?? 'itsm',password:process.env.DB_PASSWORD,
@@ -126,17 +127,18 @@ async function priorityReviewTimers() {
   });
 }
 
+let slaBatch:Awaited<ReturnType<typeof checkSlaBatch>>|undefined;
 async function timers() {
   const candidates=await db.query(`SELECT t.id FROM tickets t WHERE t.status NOT IN ('CLOSED','CANCELLED','REJECTED')
     AND EXISTS(SELECT 1 FROM sla_cycles s WHERE s.ticket_id=t.id)
     ORDER BY t.sla_checked_at NULLS FIRST,t.id LIMIT 100`);
-  for(const candidate of candidates.rows)await transaction(async client=>{
+  slaBatch=await checkSlaBatch(candidates.rows.map(row=>row.id),id=>transaction(async client=>{
     await client.query('SELECT pg_advisory_xact_lock_shared(71820512)');
-    await client.query('SELECT id FROM request_approvals WHERE ticket_id=$1 FOR UPDATE',[candidate.id]);
-    await client.query('SELECT id FROM request_fulfillments WHERE ticket_id=$1 FOR UPDATE',[candidate.id]);
+    await client.query('SELECT id FROM request_approvals WHERE ticket_id=$1 FOR UPDATE',[id]);
+    await client.query('SELECT id FROM request_fulfillments WHERE ticket_id=$1 FOR UPDATE',[id]);
     const result = await client.query(`SELECT t.*,s.cycle,s.priority AS sla_priority,s.calendar_snapshot,s.started_at,s.responded_at,s.completed_at,s.paused_at,s.paused_minutes,s.response_target,s.resolution_target,s.priority_obligations,s.pause_history,clock_timestamp() AS clock
       FROM tickets t JOIN sla_cycles s ON s.ticket_id=t.id AND s.cycle=(SELECT max(cycle) FROM sla_cycles WHERE ticket_id=t.id)
-      WHERE t.id=$1 AND t.status NOT IN ('CLOSED','CANCELLED','REJECTED') FOR UPDATE OF t SKIP LOCKED`,[candidate.id]);
+      WHERE t.id=$1 AND t.status NOT IN ('CLOSED','CANCELLED','REJECTED') FOR UPDATE OF t SKIP LOCKED`,[id]);
     for (const row of result.rows) {
       await client.query('UPDATE tickets SET sla_checked_at=now() WHERE id=$1',[row.id]);
       const closeHours = Number(process.env.AUTO_CLOSE_HOURS ?? 72);
@@ -153,7 +155,8 @@ async function timers() {
         if (signal.rowCount) await record(client,row,'SLA_BREACH',{ cycle:row.cycle,kind,priority:measurement.priority },row.status,row.status);
       }
     }
-  });
+    return result.rows.length>0;
+  }));
   await transaction(async client=>{
     await client.query("DELETE FROM auth_sessions WHERE expires_at<now()-interval '1 day'");
     await client.query("DELETE FROM auth_code_uses WHERE created_at<now()-interval '1 day'");
@@ -206,7 +209,7 @@ async function tick() {
   timer=undefined;
   if(stopped)return;
   scheduleDirectory();scheduler.tick();
-  await writeFile('/tmp/itsm-worker-status.json',JSON.stringify({tasks:scheduler.snapshot(),notifications:queueStatus}),{mode:0o600}).catch(()=>{});
+  await writeFile('/tmp/itsm-worker-status.json',JSON.stringify({tasks:scheduler.snapshot(),notifications:queueStatus,slaBatch}),{mode:0o600}).catch(()=>{});
   const heartbeat=scheduler.heartbeat(['automatic-dispatch','sla-and-auto-close']);
   if(heartbeat!==undefined)await writeFile('/tmp/itsm-worker-heartbeat',String(heartbeat),{mode:0o600}).catch(()=>{});
   if(!stopped)timer=setTimeout(()=>{tickTask=tick();},2000);
