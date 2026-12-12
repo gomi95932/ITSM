@@ -68,8 +68,8 @@ let result=await request(`/tickets/${routed.id}/actions`,ordinary,{action:'REASS
 result=await request(`/tickets/${routed.id}/actions`,other,{action:'ACCEPT_HANDOVER',expectedVersion:routed.version,comment:'Taking over response'});assert.equal(result.status,200);routed=result.data;
 assert.equal((await review(routed,reviewer)).status,404);assert.equal((await get(routed,other)).canReviewPriority,true);
 assert.equal(await sql(`SELECT count(*) FROM ticket_events WHERE ticket_id=${quote(routed.id)} AND action='P1_REVIEW_ROUTED'`),'1');
-// Backdate only a disposable candidate; reminders are durable and deduplicated.
-const overdue=await create();await sql(`UPDATE tickets SET priority_candidate_at=now()-interval '6 minutes' WHERE id=${quote(overdue.id)}`);
+// Backdate only a disposable candidate beyond its immutable policy snapshot.
+const overdue=await create();await sql(`UPDATE tickets SET priority_candidate_at=now()-((COALESCE((priority_policy_snapshot->'config'->>'reviewMinutes')::integer,5)+1)*interval '1 minute') WHERE id=${quote(overdue.id)}`);
 await until(async()=>await sql(`SELECT count(*) FROM ticket_events WHERE ticket_id=${quote(overdue.id)} AND action='P1_REVIEW_OVERDUE'`)==='1');
 assert.equal((await get(overdue)).priorityAlert.overdue,true);
 await sql(`DELETE FROM priority_reviewers WHERE employee_id=${quote(reviewer)}`);
