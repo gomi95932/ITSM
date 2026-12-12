@@ -352,7 +352,7 @@ SELECT '{"inventoryCompleted":true}';`;
           await archive.sync();
         }finally{await archive.close();}
         attachments={file:`${path}.attachments.jsonl`,sha256:await fileHash(`${path}.attachments.jsonl`)};
-      }else if(inventory.some(row=>row.table==='attachments'&&row.rows!=='0'))throw new Error('ATTACHMENT_BACKUP_TOOL_REQUIRED');
+      }else if(inventory.some(row=>['attachments','suggestion_attachments'].includes(row.table)&&row.rows!=='0'))throw new Error('ATTACHMENT_BACKUP_TOOL_REQUIRED');
       await atomicJson(`${path}.json`,{file:path,sha256:await fileHash(path),createdAt:new Date().toISOString(),release:existing?.sha ?? null,
         ...(managed?{environment:paths.environment,project:paths.project}:{}),
         inventoryMethod,inventory,inventorySha256:inventoryFingerprint(inventory),...(attachments?{attachments}:{})});
@@ -397,7 +397,7 @@ SELECT '{"inventoryCompleted":true}';`;
       if(metadata.attachments){
         if(metadata.attachments.file!==`${path}.attachments.jsonl`||await fileHash(metadata.attachments.file)!==metadata.attachments.sha256)
           throw new Error('ATTACHMENT_BACKUP_CHECKSUM_MISMATCH');
-      }else if(metadata.inventory.some(row=>row.table==='attachments'&&row.rows!=='0'))throw new Error('ATTACHMENT_BACKUP_REQUIRED');
+      }else if(metadata.inventory.some(row=>['attachments','suggestion_attachments'].includes(row.table)&&row.rows!=='0'))throw new Error('ATTACHMENT_BACKUP_REQUIRED');
       await sql(`CREATE DATABASE ${database}`);
       try {
         const input=await open(path,'r');

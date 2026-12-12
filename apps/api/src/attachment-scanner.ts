@@ -1,6 +1,6 @@
 import { createConnection } from 'node:net';
 
-async function clamdCommand(host:string,port:number,command:string,bytes:Buffer|undefined,timeoutMs:number):Promise<string> {
+async function clamdCommand(host:string,port:number,command:'VERSION'|'PING'|'INSTREAM',bytes:Buffer|undefined,timeoutMs:number):Promise<string> {
   const socket=createConnection({host,port});
   return new Promise<string>((resolve,reject)=>{
     let reply=Buffer.alloc(0),settled=false,sent=false,complete=false;
@@ -37,9 +37,16 @@ async function clamdCommand(host:string,port:number,command:string,bytes:Buffer|
   });
 }
 export async function scanAttachment(host:string,port:number,bytes:Buffer,timeoutMs=60_000):Promise<{clean:boolean;version:string}> {
-  const version=await clamdCommand(host,port,'VERSION',undefined,timeoutMs);
-  const match=/^ClamAV [^/\r\n]+\/\d+\/(.+)$/.exec(version),date=match?Date.parse(match[1]):NaN;
-  if(!Number.isFinite(date)||date>Date.now()+300_000||Date.now()-date>72*3600_000)throw new Error('ATTACHMENT_SCANNER_STALE');
+  let version=await clamdCommand(host,port,'VERSION',undefined,timeoutMs);
+  // Only an explicitly disabled VERSION permits fallback. PONG is not a scan verdict.
+  if(version==='COMMAND UNAVAILABLE'){
+    if(await clamdCommand(host,port,'PING',undefined,timeoutMs)!=='PONG')throw new Error('ATTACHMENT_SCANNER_UNAVAILABLE');
+    version='ClamAV VERSION_UNAVAILABLE (PING+INSTREAM)';
+    console.warn('ATTACHMENT_SCANNER_VERSION_UNAVAILABLE: signature database age unknown; using PING+INSTREAM');
+  }else{
+    const match=/^ClamAV [^/\r\n]+\/\d+\/(.+)$/.exec(version),date=match?Date.parse(match[1]):NaN;
+    if(!Number.isFinite(date)||date>Date.now()+300_000||Date.now()-date>72*3600_000)throw new Error('ATTACHMENT_SCANNER_STALE');
+  }
   const reply=await clamdCommand(host,port,'INSTREAM',bytes,timeoutMs);
   if(reply==='stream: OK')return {clean:true,version};
   if(/^stream: [^\r\n]+ FOUND$/.test(reply))return {clean:false,version};

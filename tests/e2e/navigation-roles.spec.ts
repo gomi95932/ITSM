@@ -67,6 +67,7 @@ test('employees submit improvement suggestions and see only their own',async({pa
   const suggestion=page.getByRole('article').filter({has:page.getByRole('heading',{name:title})});
   await expect(suggestion).toContainText('待处理');
   await expect(suggestion.getByRole('button',{name:'记录处理结果',exact:true})).toHaveCount(0);
+  await expect(suggestion.locator('form')).toHaveCount(0);
 });
 
 test('platform administrators receive and process improvement suggestions',async({page})=>{

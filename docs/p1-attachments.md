@@ -16,7 +16,11 @@
 | `ATTACHMENT_CLAMD_HOST` / `ATTACHMENT_CLAMD_PORT` | 内部可信 ClamAV TCP 端点，默认端口 3310 |
 | `ATTACHMENT_MAX_BYTES` | 单文件上限，默认及硬上限 20971520 字节 |
 
-ClamAV 需支持 `VERSION` 和 `INSTREAM`，病毒库日期在过去 72 小时内。扫描端口仅允许 ITSM 访问，不向用户网段开放；TCP 协议本身不提供身份认证或传输加密，跨越不可信网络前须增加受控加密隧道。扫描超时、服务不可用、病毒库过期、协议异常均拒绝放行。运维需另行部署扫描服务及病毒库更新，本应用不会自动安装或更新。
+工单与合理化建议共用 ClamAV 扫描器。建议保持 `EnableVersionCommand true`，每次上传先通过 `VERSION` 验证病毒库日期在过去 72 小时内，再用 `INSTREAM` 扫描完整文件。已知病毒库过期、日期超前超过 5 分钟、响应异常、断连或超时均拒绝放行。
+
+仅当 `VERSION` 明确返回 `COMMAND UNAVAILABLE` 时，改用 `PING` + `INSTREAM`。`PING` 必须返回 `PONG`，随后仍须收到 `stream: OK` 才可下载或预览；检出病毒仍隔离。此时无法验证病毒库日期。API 输出 `ATTACHMENT_SCANNER_VERSION_UNAVAILABLE` 告警，工单及建议附件的 `scanner_version` 记录 `ClamAV VERSION_UNAVAILABLE (PING+INSTREAM)`。收到告警应检查 `freshclam` 更新状态、病毒库日期及 clamd 配置。每次上传重新尝试 `VERSION`，恢复后自动回到日期校验流程。
+
+扫描端口仅允许 ITSM 访问，不向用户网段开放；TCP 协议本身不提供身份认证或传输加密，跨越不可信网络前须增加受控加密隧道。运维需另行部署扫描服务及病毒库更新，本应用不会自动安装或更新。
 
 ## 用户与权限
 

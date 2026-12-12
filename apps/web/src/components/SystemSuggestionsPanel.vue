@@ -172,7 +172,7 @@ async function complete(item:Suggestion) {
         <p class="multiline">{{item.outcome}}</p>
       </template>
       <button v-else-if="isAdmin&&selected!==item.id" class="secondary" :disabled="busy" @click="select(item.id)">记录处理结果</button>
-      <form v-else class="action-form" @submit.prevent="complete(item)">
+      <form v-else-if="isAdmin" class="action-form" @submit.prevent="complete(item)">
         <label>处理结果<textarea v-model="outcome" required maxlength="1000" rows="3" :disabled="busy"/></label>
         <ContentBoundary v-model="outcomeSafe"/>
         <div class="form-footer">

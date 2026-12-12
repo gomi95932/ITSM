@@ -16,6 +16,8 @@ const scanner=createServer(socket=>{
   socket.on('data',chunk=>{
     pending=Buffer.concat([pending,chunk]);
     if(!command){const end=pending.indexOf(0);if(end<0)return;command=pending.toString('utf8',0,end);pending=pending.subarray(end+1);
+      if(command==='zVERSION'&&scannerMode==='version-disabled'){socket.end('COMMAND UNAVAILABLE\0');return;}
+      if(command==='zPING'){socket.end('PONG\0');return;}
       if(command==='zVERSION'){socket.end(`ClamAV 1.4/123/${new Date(Date.now()-(scannerMode==='stale'?73*3600_000:0)).toUTCString()}\0`);return;}
       if(scannerMode==='down'){socket.destroy();return;}}
     while(true){
@@ -83,6 +85,25 @@ try{
   const events=(await db.pool.query('SELECT action FROM attachment_audits WHERE attachment_id=$1 ORDER BY created_at',[publicFile.id])).rows.map(row=>row.action);
   for(const expected of ['RESERVED','UPLOADED','CLEAN','DOWNLOAD_GRANTED','DOWNLOADED'])assert.ok(events.includes(expected));
   assert.equal((await db.pool.query('SELECT scan_status FROM attachments WHERE id=$1',[mismatch.data.id])).rows[0].scan_status,'FAILED');
+  scannerMode='version-disabled';
+  const suggestionId=key(),suggestions='/admin/system-suggestions',files=`${suggestions}/${suggestionId}/attachments`;
+  const suggestion=await json(suggestions,'employee-1','POST',{id:suggestionId,subject:'Attachment compatibility',description:'Synthetic image fixture',contentClass:'GENERAL'});
+  assert.equal(suggestion.status,201,JSON.stringify(suggestion));
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  const image=await json(`${files}/presign`,'employee-1','POST',{
+    name:'fixture.png',mime:'image/png',size:png.length,sha256:sha(png),visibility:'PUBLIC',contentClass:'GENERAL'
+  },{'idempotency-key':key()});
+  assert.equal(image.status,201,JSON.stringify(image));
+  const file=`${files}/${image.data.id}`;
+  const uploaded=await json(`${file}/content`,'employee-1','PUT',png,image.data.headers);
+  assert.equal(uploaded.status,200,JSON.stringify(uploaded));assert.equal(uploaded.data.scanStatus,'CLEAN');
+  const scan=await db.pool.query('SELECT scanner_version FROM suggestion_attachments WHERE id=$1',[image.data.id]);
+  assert.equal(scan.rows[0].scanner_version,'ClamAV VERSION_UNAVAILABLE (PING+INSTREAM)');
+  const preview=await json(`${file}/download`,'employee-1','POST');assert.equal(preview.status,200);
+  const content=await call(`${file}/content`,'employee-1','GET',undefined,preview.data.headers);
+  assert.equal(content.status,200);assert.equal(content.headers.get('content-type'),'image/png');assert.deepEqual(await content.bytes(),png);
+  const blocked=await upload(Buffer.from('fixture-detection'));assert.equal(blocked.data.scanStatus,'QUARANTINED');
+  assert.equal((await json(`${path}/${blocked.id}/download`,'employee-1','POST')).status,409);
   console.log('Attachment HTTP/database integration passed: public/internal access, identity and membership revocation, grants, immutable upload, mismatch, quarantine, scanner failures, idempotency and audits. Antivirus replies were protocol fixtures.');
 }finally{
   await app.close();for(const socket of sockets)socket.destroy();await new Promise(resolve=>scanner.close(resolve));
