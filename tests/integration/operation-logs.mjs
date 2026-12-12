@@ -23,6 +23,7 @@ try{
   const migrated=spawnSync(process.execPath,['scripts/migrate.mjs'],{env:{...process.env,DB_NAME:name},encoding:'utf8'});
   assert.equal(migrated.status,0,migrated.stderr);
   pool=new pg.Pool({...connection,database:name});
+  pool.on('error',()=>{});
   const db={pool,transaction:async fn=>{const c=await pool.connect();try{await c.query('BEGIN');const value=await fn(c);await c.query('COMMIT');return value;}
     catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}};
   const logs=new OperationLogsService(db),support=new SupportService(db,{requireGeneral:async()=>{}});
