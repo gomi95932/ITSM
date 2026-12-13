@@ -1,41 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { ChevronRight, FileText, ShieldCheck, UserRound } from 'lucide-vue-next';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, ShieldCheck, UserRound, X } from 'lucide-vue-next';
 import type { SessionUser } from '@itsm/contracts';
+import { employeeGuide, type HelpSection } from '../employee-guide';
 
 const props = defineProps<{ user: SessionUser }>();
 
-type Step = { title: string; text: string };
-type Section = { id: string; title: string; summary: string; image: string; steps: Step[] };
-type Guide = { id: string; title: string; icon: 'user' | 'admin'; sections: Section[] };
+type Guide = { id: string; title: string; icon: 'user' | 'admin'; sections: HelpSection[] };
 
 const guides: Guide[] = [
-  {
-    id: 'user', title: '普通用户指南', icon: 'user', sections: [
-      { id: 'submit', title: '提交报障', summary: '先描述问题，再确认服务。也可以直接手动选择目录。', image: '/help/submit.png', steps: [
-        { title: '描述问题', text: '在「我提交的工单」中点击「提交报障」，描述遇到的情况，点击「匹配服务」。' },
-        { title: '核对服务', text: '确认或更换服务，补充必填信息，选择影响范围与紧急程度。' },
-        { title: '提交工单', text: '确认信息无误后提交，系统会根据服务配置自动派给对应工程师。' },
-      ] },
-      { id: 'track', title: '查看工单进度', summary: '在「我提交的工单」随时查看状态和处理记录。', image: '/help/track.png', steps: [
-        { title: '打开「我提交的工单」', text: '左侧导航进入，按状态筛选或直接浏览列表。' },
-        { title: '查看详情', text: '点击工单查看完整时间线和当前处理人、SLA 时限。' },
-        { title: '关注状态变化', text: '状态依次经历排队、处理中、待补充、待确认、已关闭。' },
-      ] },
-      { id: 'reply', title: '补充信息', summary: '工程师需要更多信息时会请求补充，请及时回复。', image: '/help/detail.png', steps: [
-        { title: '收到「请求补充」', text: '工单进入「待我补充」状态，并收到钉钉通知。' },
-        { title: '在详情里回复', text: '在工单详情补充信息并提交，工单回到工程师处理。' },
-      ] },
-      { id: 'confirm', title: '确认解决', summary: '工程师完成结案后，由你核实并确认关闭。', image: '/help/detail.png', steps: [
-        { title: '核实解决方案', text: '工单进入「待确认」，检查问题是否已经解决。' },
-        { title: '确认或重新打开', text: '已解决则「确认已解决」；未解决则「仍未解决」重新打开。' },
-      ] },
-      { id: 'feedback', title: '服务评价', summary: '故障工单关闭后可评分留言，帮助服务台改进。', image: '/help/detail.png', steps: [
-        { title: '打开已关闭工单', text: '在工单详情下方找到服务评价。' },
-        { title: '评分并留言', text: '给出 1-5 星评分，可附上文字反馈后提交。' },
-      ] },
-    ],
-  },
+  { id: 'user', title: '员工提单与跟进', icon: 'user', sections: employeeGuide },
   {
     id: 'admin', title: '平台管理员指南', icon: 'admin', sections: [
       { id: 'directory', title: '人员同步', summary: '维护钉钉通讯录同步，保证人员可登录和收通知。', image: '/help/directory.png', steps: [
@@ -67,12 +41,28 @@ const guides: Guide[] = [
 ];
 
 const active = ref(props.user.canManageRouting ? 'structure' : 'submit');
-const activeSection = computed<Section>(() => {
-  for (const guide of guides) for (const section of guide.sections) if (section.id === active.value) return section;
-  return guides[0].sections[0];
+const content = ref<HTMLElement>();
+const activeGuide = computed(() => guides.find(guide => guide.sections.some(section => section.id === active.value)) ?? guides[0]);
+const activeIndex = computed(() => Math.max(0, activeGuide.value.sections.findIndex(section => section.id === active.value)));
+const activeSection = computed(() => activeGuide.value.sections[activeIndex.value]);
+const enlargedFigure = ref<{ image: string; caption: string } | null>(null);
+const closePreviewOnEscape = (event: KeyboardEvent) => {
+  if (event.key === 'Escape') enlargedFigure.value = null;
+};
+watch(enlargedFigure, figure => {
+  if (figure) window.addEventListener('keydown', closePreviewOnEscape);
+  else window.removeEventListener('keydown', closePreviewOnEscape);
 });
-const activeRole = computed(() => (guides.find(g => g.sections.some(s => s.id === active.value))?.id ?? 'user'));
-const select = (id: string) => { active.value = id; };
+onBeforeUnmount(() => window.removeEventListener('keydown', closePreviewOnEscape));
+const select = async (id: string) => {
+  active.value = id;
+  await nextTick();
+  content.value?.scrollIntoView({ block: 'start' });
+};
+const move = (offset: number) => {
+  const next = activeGuide.value.sections[activeIndex.value + offset];
+  if (next) select(next.id);
+};
 </script>
 
 <template>
@@ -80,44 +70,81 @@ const select = (id: string) => { active.value = id; };
     <aside class="doc-sidebar">
       <template v-for="guide in guides" :key="guide.id">
         <div class="doc-guide-title"><ShieldCheck v-if="guide.icon === 'admin'" :size="15" /><UserRound v-else :size="15" />{{ guide.title }}</div>
-        <button v-for="section in guide.sections" :key="section.id" :class="{ active: active === section.id }" @click="select(section.id)">
+        <button v-for="section in guide.sections" :key="section.id" :class="{ active: active === section.id }" :aria-current="active === section.id ? 'page' : undefined" @click="select(section.id)">
           <FileText :size="14" /><span>{{ section.title }}</span>
         </button>
       </template>
     </aside>
-    <div class="doc-content">
-      <nav class="doc-breadcrumb"><span>{{ activeRole === 'admin' ? '平台管理员指南' : '普通用户指南' }}</span><ChevronRight :size="13" /><strong>{{ activeSection.title }}</strong></nav>
+    <div ref="content" class="doc-content">
+      <nav class="doc-breadcrumb"><span>{{ activeGuide.title }}</span><ChevronRight :size="13" /><strong>{{ activeSection.title }}</strong></nav>
       <article>
         <h2>{{ activeSection.title }}</h2>
         <p class="doc-summary">{{ activeSection.summary }}</p>
-        <img class="doc-figure" :src="activeSection.image" :alt="`${activeSection.title} 页面截图`" loading="lazy" />
+        <button v-if="activeSection.image" class="figure-button admin-figure" type="button" :aria-label="`放大图片：${activeSection.title} 页面截图`" @click="enlargedFigure = { image: activeSection.image, caption: `${activeSection.title} 页面截图` }">
+          <img class="doc-figure" :src="activeSection.image" :alt="`${activeSection.title} 页面截图`" loading="lazy" />
+          <span class="figure-caption"><ImageIcon :size="14"/>{{ activeSection.title }} 页面截图<span class="zoom-hint">点击查看大图</span></span>
+        </button>
         <ol class="doc-steps">
           <li v-for="(step, index) in activeSection.steps" :key="step.title">
-            <span class="step-num">{{ index + 1 }}</span>
-            <div><h3>{{ step.title }}</h3><p>{{ step.text }}</p></div>
+            <span class="step-num" aria-hidden="true">{{ index + 1 }}</span>
+            <div class="step-body"><h3>{{ step.title }}</h3><p>{{ step.text }}</p>
+              <blockquote v-if="step.example" class="doc-example"><strong>填写示例</strong><span>{{ step.example }}</span></blockquote>
+              <figure v-if="step.figure" class="doc-figure-wrap">
+                <button class="figure-button" type="button" :aria-label="`放大图片：${step.figure.caption}`" @click="enlargedFigure = step.figure">
+                  <img class="doc-figure" :src="step.figure.image" :alt="step.figure.caption" loading="lazy" />
+                  <span class="figure-caption"><ImageIcon :size="14"/>{{ step.figure.caption }}<span class="zoom-hint">点击查看大图</span></span>
+                </button>
+              </figure>
+            </div>
           </li>
         </ol>
+        <nav class="doc-pager" aria-label="使用说明章节导航">
+          <button class="secondary" type="button" :disabled="activeIndex === 0" @click="move(-1)"><ChevronLeft :size="16"/>上一章</button>
+          <span>{{ activeIndex + 1 }} / {{ activeGuide.sections.length }}</span>
+          <button class="secondary" type="button" :disabled="activeIndex >= activeGuide.sections.length - 1" @click="move(1)">下一章<ChevronRight :size="16"/></button>
+        </nav>
       </article>
+    </div>
+    <div v-if="enlargedFigure" class="figure-modal" role="dialog" aria-modal="true" aria-label="使用说明图片预览" @click.self="enlargedFigure = null">
+      <button class="icon-button figure-close" type="button" aria-label="关闭图片预览" title="关闭" autofocus @click="enlargedFigure = null"><X :size="20"/></button>
+      <figure><img :src="enlargedFigure.image" :alt="enlargedFigure.caption"/><figcaption>{{ enlargedFigure.caption }}</figcaption></figure>
     </div>
   </section>
 </template>
 
 <style scoped>
-.doc-layout{display:grid;grid-template-columns:230px 1fr;gap:20px;align-items:start}
+.doc-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:20px;align-items:start}
 .doc-sidebar{position:sticky;top:12px;display:grid;gap:4px;padding:10px;border:1px solid #e2e8ee;border-radius:8px;background:#fff}
 .doc-guide-title{display:flex;align-items:center;gap:6px;padding:8px 8px 4px;font-size:12px;font-weight:700;color:#61727b}
-.doc-sidebar button{display:flex;align-items:center;gap:8px;padding:8px 10px;border:0;border-radius:6px;background:transparent;font-size:13px;color:#334155;text-align:left;cursor:pointer}
+.doc-sidebar button{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 10px;border:0;border-radius:6px;background:transparent;font-size:13px;color:#334155;text-align:left;cursor:pointer}
+.doc-sidebar button span{overflow-wrap:anywhere}
 .doc-sidebar button:hover{background:#f1f5f8}
 .doc-sidebar button.active{background:#0f766e;color:#fff}
 .doc-content{padding:18px 22px;border:1px solid #e2e8ee;border-radius:8px;background:#fff;min-width:0}
 .doc-breadcrumb{display:flex;align-items:center;gap:6px;font-size:13px;color:#61727b;margin-bottom:10px}
 .doc-content h2{margin:0 0 8px;font-size:20px}
 .doc-summary{margin:0 0 14px;color:#4a5b64;font-size:14px;line-height:1.7}
-.doc-figure{display:block;width:100%;max-width:860px;margin:0 0 16px;border:1px solid #e2e8ee;border-radius:8px;background:#f6f8fa}
-.doc-steps{list-style:none;margin:0;padding:0;display:grid;gap:14px}
-.doc-steps li{display:flex;gap:12px}
+.doc-steps{list-style:none;margin:0;padding:0;display:grid;gap:18px}
+.doc-steps li{display:flex;gap:12px;min-width:0}
 .step-num{flex:0 0 26px;height:26px;display:grid;place-items:center;border-radius:50%;background:#0f766e;color:#fff;font-size:13px;font-weight:600}
+.step-body{min-width:0;flex:1}
 .doc-steps h3{margin:0 0 4px;font-size:14px}
 .doc-steps p{margin:0;font-size:13px;color:#4a5b64;line-height:1.6}
-@media (max-width:820px){.doc-layout{grid-template-columns:1fr}.doc-sidebar{position:static}}
+.doc-example{display:grid;gap:5px;margin:10px 0;padding:10px 12px;border-left:3px solid #0f766e;background:#f1f7f6;color:#334155;font-size:13px;line-height:1.6}
+.doc-example strong{font-size:12px;color:#0f766e}
+.doc-figure-wrap{margin:12px 0 0}
+.admin-figure{margin:0 0 16px;text-align:left}
+.figure-button{display:block;width:100%;max-width:900px;padding:0;border:1px solid #dbe4e8;border-radius:6px;background:#f7f9fa;text-align:left;cursor:zoom-in;overflow:hidden}
+.doc-figure{display:block;width:100%;height:auto;background:#f6f8fa}
+.figure-caption{display:flex;align-items:center;gap:7px;padding:8px 10px;color:#52636c;font-size:12px;line-height:1.5}
+.zoom-hint{margin-left:auto;color:#0f766e;white-space:nowrap}
+.doc-pager{display:flex;align-items:center;justify-content:space-between;margin-top:24px;padding-top:14px;border-top:1px solid #e2e8ee}
+.doc-pager span{font-size:12px;color:#61727b}
+.doc-pager button{display:flex;align-items:center;gap:5px}
+.figure-modal{position:fixed;z-index:1000;inset:0;display:grid;place-items:center;padding:24px;background:rgba(15,23,42,.82)}
+.figure-modal figure{max-width:min(1200px,96vw);max-height:90vh;margin:0}
+.figure-modal img{display:block;max-width:100%;max-height:82vh;object-fit:contain;background:#fff}
+.figure-modal figcaption{padding:9px 12px;background:#fff;color:#334155;font-size:13px}
+.figure-close{position:absolute;top:16px;right:16px;background:#fff}
+@media (max-width:820px){.doc-layout{grid-template-columns:minmax(0,1fr);gap:12px}.doc-sidebar{position:static;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:8px}.doc-guide-title{flex:0 0 100%;padding:5px 8px}.doc-sidebar button{flex:0 1 auto;padding:7px 9px}.doc-content{padding:16px}.doc-pager{gap:8px}.doc-pager button{padding:8px}.zoom-hint{display:none}}
 </style>
