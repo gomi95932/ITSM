@@ -10,12 +10,14 @@ import { voiceCandidate } from './voice-catalog.js';
 import { applyIntakeSuggestion, IntakeInterpreterService, type IntakeCandidate } from './intake-interpreter.service.js';
 import { initialCatalogPath } from './catalog-navigation-policy.js';
 import {currentCatalogTree,directoryState} from './catalog-tree-store.js';
+import {createHash} from 'node:crypto';
+import {IntakeAssistService,assistInput,assistText,assistCandidate,assistLimits,type AssistContext} from './intake-assist.service.js';
 type H = Record<string,string | undefined>;
 const auth = (h: H) => ({ devUser: h['x-dev-user'], cookie: h.cookie, csrf: h['x-csrf-token'] });
 
 @Controller()
 export class WorkspaceController {
-  constructor(private readonly db: Database, private readonly identity: AuthService, private readonly intake: IntakePolicyService, private readonly voice: VoiceAsrService, private readonly interpreter: IntakeInterpreterService) {}
+  constructor(private readonly db: Database, private readonly identity: AuthService, private readonly intake: IntakePolicyService, private readonly voice: VoiceAsrService, private readonly interpreter: IntakeInterpreterService, private readonly assist: IntakeAssistService=new IntakeAssistService()) {}
   @Get('intake-policy') async intakePolicy(@Headers() h: H) {
     await this.identity.identity(auth(h));
     return this.intake.config();
@@ -134,6 +136,63 @@ export class WorkspaceController {
   }
   @Post('intake/interpret') @HttpCode(200) async textIntake(@Headers() h:H,@Body() body:unknown) {
     return this.createDraft(h,body,'text');
+  }
+  @Get('intake/assist-config') async assistConfig(@Headers() h:H){
+    await this.identity.identity(auth(h));return this.assist.config();
+  }
+  @Post('intake/assist') @HttpCode(200) async assistIntake(@Headers() h:H,@Body() body:unknown){
+    const actor=await this.identity.identity(auth(h),true);await this.rateLimit(actor.id);
+    const input=assistInput(body);
+    const inputHash=createHash('sha256').update(JSON.stringify([input.text,input.ocrText,input.images])).digest('hex');
+    let context:AssistContext={round:0,answers:{}};
+    if(input.parentDraftId){
+      const parent=await this.db.pool.query(`SELECT candidate FROM voice_drafts WHERE id=$1 AND employee_id=$2
+        AND expires_at>now() AND ticket_id IS NULL`,[input.parentDraftId,actor.id]);
+      const previous=parent.rows[0]?.candidate;
+      const questions=previous?.questions as {id:string;options?:{value:string}[]}[]|undefined;
+      const answers=input.answers??{};
+      if(!previous?.assist||previous.assist.inputHash!==inputHash||previous.round>=assistLimits.maxRounds||!questions?.length||
+        Object.keys(answers).length!==questions.length||questions.some(q=>!answers[q.id]||(q.options&&!q.options.some(o=>o.value===answers[q.id])))){
+        throw new BadRequestException({code:'INTAKE_CONTEXT_EXPIRED'});
+      }
+      context={round:previous.round+1,answers:{...previous.assist.answers,...answers}};
+    }
+    const text=assistText(input,context);
+    await this.intake.requireGeneral(actor.id,{contentClass:'GENERAL',text},'text-interpret');
+    const visible=await this.catalog(h);
+    const suggestion=await this.assist.suggest(input,context,visible.items);
+    await this.identity.identity(auth(h),true);
+    const current=await this.catalog(h);
+    let candidate;
+    try{candidate=assistCandidate(suggestion,input,context,current.items);}
+    catch{candidate=assistCandidate(undefined,input,context,current.items);}
+    await this.intake.requireGeneral(actor.id,{contentClass:'GENERAL',candidate},'text-interpret');
+    const draft=await this.db.pool.query('INSERT INTO voice_drafts(employee_id,candidate) VALUES ($1,$2) RETURNING id,expires_at AS "expiresAt"',
+      [actor.id,JSON.stringify({...candidate,channel:'multimodal',assist:{inputHash,answers:context.answers}})]);
+    return {...draft.rows[0],candidate};
+  }
+  @Post('intake/feedback') @HttpCode(200) async matchFeedback(@Headers() h:H,@Body() body:unknown){
+    const actor=await this.identity.identity(auth(h),true);await this.rateLimit(actor.id);
+    const b=body as Record<string,unknown>;
+    if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['draftId','outcome','selectedServiceCode'].includes(k))||
+      typeof b.draftId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(b.draftId)||
+      !['ACCEPTED','CHANGED','NO_MATCH'].includes(String(b.outcome))||
+      (b.outcome==='NO_MATCH'?b.selectedServiceCode!==null:typeof b.selectedServiceCode!=='string'))throw new BadRequestException({code:'INVALID_INTAKE_FEEDBACK'});
+    const current=await this.catalog(h);
+    const selected=current.items.find(i=>i.available&&i.published!==false&&i.code===b.selectedServiceCode);
+    if(b.outcome!=='NO_MATCH'&&!selected)throw new BadRequestException({code:'INVALID_INTAKE_FEEDBACK'});
+    return this.db.transaction(async client=>{
+      const result=await client.query(`SELECT candidate FROM voice_drafts WHERE id=$1 AND employee_id=$2
+        AND expires_at>now() AND ticket_id IS NULL FOR UPDATE`,[b.draftId,actor.id]);
+      const candidate=result.rows[0]?.candidate;
+      if(!candidate)throw new NotFoundException({code:'DRAFT_EXPIRED'});
+      if(b.outcome==='ACCEPTED'&&candidate.serviceCode!==selected?.code||b.outcome==='CHANGED'&&candidate.serviceCode===selected?.code)throw new BadRequestException({code:'INVALID_INTAKE_FEEDBACK'});
+      await client.query(`INSERT INTO intake_match_feedback(draft_id,employee_id,outcome,suggested_service_code,selected_service_code,selected_form_version,interpreter)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(draft_id) DO UPDATE SET outcome=EXCLUDED.outcome,
+        selected_service_code=EXCLUDED.selected_service_code,selected_form_version=EXCLUDED.selected_form_version`,
+        [b.draftId,actor.id,b.outcome,candidate.serviceCode??null,selected?.code??null,selected?.formVersion??null,candidate.interpreter??'local-catalog']);
+      return {ok:true};
+    });
   }
   @Post('voice/interpret') @HttpCode(200) async interpret(@Headers() h: H,@Body() body: unknown) {
     return this.createDraft(h,body,'voice');

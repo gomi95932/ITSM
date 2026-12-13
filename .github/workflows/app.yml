@@ -136,6 +136,8 @@ jobs:
           '
       - name: Exercise workspace permissions, SLA and voice draft invariants
         run: node tests/integration/workspace.mjs
+      - name: Verify multimodal draft, clarification and retained feedback HTTP/database boundaries
+        run: node tests/integration/intake-assist.mjs
       - name: Verify real bounded audio decoding without recording files
         run: node tests/integration/voice-audio.mjs
       - name: Verify controlled attachment HTTP, database and authorization boundaries with protocol fixtures

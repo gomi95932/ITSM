@@ -30,6 +30,7 @@ import { FulfillmentService } from './fulfillment.service.js';
 import { DirectoryController } from './directory.controller.js';
 import { VoiceAsrService } from './voice-asr.service.js';
 import { IntakeInterpreterService } from './intake-interpreter.service.js';
+import { IntakeAssistService } from './intake-assist.service.js';
 import { AttachmentConfigurationController, AttachmentsController } from './attachments.controller.js';
 import { AttachmentsService } from './attachments.service.js';
 import { SuggestionAttachmentsController } from './suggestion-attachments.controller.js';
@@ -46,5 +47,5 @@ import { OverviewController } from './overview.controller.js';
 import { CatalogNavigationService } from './catalog-navigation.service.js';
 import { SystemSuggestionsController } from './system-suggestions.controller.js';
 
-@Module({ controllers: [SystemSuggestionsController,AttachmentConfigurationController,OperationLogsController,CatalogNavigationController,DingtalkWebController,OverviewController,OperationsController,OidcController,SlaCalendarController,PriorityPolicyController,HealthController, TicketsController,AuthController,WorkspaceController,DelegationsController,RequestCatalogController,KnowledgeController,ReportsController,RolesController,RoutingConfigController,SupportController,ServiceStructureController,FulfillmentController,DirectoryController,AttachmentsController,SuggestionAttachmentsController], providers: [MemberPrivilegesService,OperationLogsService,CatalogNavigationService,Database,AuthService,DingtalkWebService,OidcService,TicketsService,SlaService,IntakePolicyService,RequestCatalogService,KnowledgeService,RolesService,RoutingConfigService,SupportService,ServiceStructureService,FulfillmentService,VoiceAsrService,IntakeInterpreterService,AttachmentsService,SuggestionAttachmentsService] })
+@Module({ controllers: [SystemSuggestionsController,AttachmentConfigurationController,OperationLogsController,CatalogNavigationController,DingtalkWebController,OverviewController,OperationsController,OidcController,SlaCalendarController,PriorityPolicyController,HealthController, TicketsController,AuthController,WorkspaceController,DelegationsController,RequestCatalogController,KnowledgeController,ReportsController,RolesController,RoutingConfigController,SupportController,ServiceStructureController,FulfillmentController,DirectoryController,AttachmentsController,SuggestionAttachmentsController], providers: [MemberPrivilegesService,OperationLogsService,CatalogNavigationService,Database,AuthService,DingtalkWebService,OidcService,TicketsService,SlaService,IntakePolicyService,RequestCatalogService,KnowledgeService,RolesService,RoutingConfigService,SupportService,ServiceStructureService,FulfillmentService,VoiceAsrService,IntakeInterpreterService,IntakeAssistService,AttachmentsService,SuggestionAttachmentsService] })
 export class AppModule {}

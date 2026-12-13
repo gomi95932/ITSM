@@ -1,6 +1,9 @@
 import type {Page} from '@playwright/test';
+import {readFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import type {CatalogItem} from '@itsm/contracts';
 import {test,expect} from './fixtures';
+import {voiceCandidate} from '../../apps/api/src/voice-catalog';
 
 const catalog:CatalogItem[]=[
   {code:'INC-ERP-TEST',name:'ERP 使用故障',description:'ERP 测试服务',type:'INC',formVersion:1,available:true,
@@ -9,7 +12,7 @@ const catalog:CatalogItem[]=[
     navigationPath:['电脑与外设'],fields:[]},
 ];
 
-async function mockIntake(page:Page,admin=false){
+async function mockIntake(page:Page,admin=false,assist=false){
   await page.route('**/api/v1/**',async route=>{
     const path=new URL(route.request().url()).pathname.slice('/api/v1'.length);
     const fixtures:Record<string,unknown>={
@@ -17,7 +20,8 @@ async function mockIntake(page:Page,admin=false){
       '/auth/me':{id:'employee-fixture',name:'测试员工',groups:[],canManageRouting:admin},
       '/catalog':{items:catalog},
       '/tickets':{items:[],total:0,counts:{}},
-      '/attachment-config':{configured:true,maxBytes:1024},
+      '/attachment-config':{configured:true,maxBytes:1024*1024},
+      '/intake/assist-config':{enabled:assist,maxImages:2,maxImageBytes:750000,maxRounds:2},
       '/delegations':{items:[{id:'test-delegation',active:true,delegateId:'employee-fixture',requesterId:'other',requesterName:'测试代报人'}]},
       '/intake-policy':{securityContact:'测试安全联络电话'},
     };
@@ -26,6 +30,128 @@ async function mockIntake(page:Page,admin=false){
   });
   await page.goto('/');
 }
+
+async function screenshotFile(page:Page,text:string,name='error.png',width=540,height=108){
+  const mimeType=name.endsWith('.jpg')?'image/jpeg':'image/png';
+  const data=await page.evaluate(({text,width,height,mimeType})=>{
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext('2d')!;ctx.fillStyle='white';ctx.fillRect(0,0,width,height);
+    ctx.font='40px Arial, sans-serif';ctx.fillStyle='black';ctx.fillText(text,28,65);
+    return canvas.toDataURL(mimeType).split(',')[1];
+  },{text,width,height,mimeType});
+  return {name,mimeType,buffer:Buffer.from(data,'base64')};
+}
+
+test('local OCR matches a screenshot alone, then uploads only the original on confirmation',async({page,baseURL})=>{
+  const external:string[]=[],writes:string[]=[],assets:string[]=[];
+  page.context().on('request',req=>{
+    const url=new URL(req.url());
+    if(/^https?:/.test(url.protocol)&&url.origin!==new URL(baseURL!).origin)external.push(url.origin);
+    if(req.method()!=='GET')writes.push(url.pathname);
+    if(url.pathname.startsWith('/ocr/'))assets.push(url.pathname);
+  });
+  await mockIntake(page);
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  expect(assets).toEqual([]);
+  // Fixed rendering of 电脑蓝屏 also works on CI hosts without Chinese fonts.
+  const file={name:'error.png',mimeType:'image/png',buffer:readFileSync(join(dirname(test.info().file),'intake-zh.png'))};
+  const id='00000000-0000-4000-a000-000000000001';
+  const content=`/api/v1/tickets/${id}/attachments/${id}/content`;
+  const drafts:unknown[]=[],tickets:unknown[]=[];
+  await page.route('**/api/v1/intake/interpret',async route=>{
+    const body=route.request().postDataJSON();drafts.push(body);
+    await route.fulfill({json:{id:'image-draft',candidate:voiceCandidate(body.text,catalog)}});
+  });
+  await page.route('**/api/v1/tickets',async route=>{
+    if(route.request().method()!=='POST')return route.fallback();
+    tickets.push(route.request().postDataJSON());await route.fulfill({json:{id,number:'TEST'}});
+  });
+  await page.route('**/attachments/presign',route=>route.fulfill({json:{id,url:content,headers:{}}}));
+  await page.route('**/attachments/*/content',route=>route.fulfill({json:{scanStatus:'CLEAN'}}));
+  await page.getByLabel('添加附件').setInputFiles(file);
+  const reading=page.getByRole('textbox',{name:/截图文字/});
+  await expect(reading).toHaveValue(/电脑蓝屏/,{timeout:15000});
+  expect(assets.some(asset=>asset.endsWith('chi_sim.traineddata.gz'))).toBeTruthy();
+  expect(external).toEqual([]);expect(writes).toEqual([]);
+  const text=await reading.inputValue();
+  await page.getByRole('button',{name:'匹配服务',exact:true}).click();
+  await expect(page.getByRole('status')).toContainText('电脑故障');
+  expect(drafts).toEqual([{text,contentClass:'GENERAL'}]);
+  await expect(page.getByRole('textbox',{name:'详细情况'})).toHaveValue(text);
+  await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
+  await page.getByRole('combobox',{name:'紧急程度'}).selectOption('LOW');
+  await page.getByRole('button',{name:'核对信息'}).click();
+  expect(writes).toEqual(['/api/v1/intake/interpret']);
+  const upload=page.waitForRequest(req=>req.method()==='PUT'&&new URL(req.url()).pathname===content);
+  await page.getByRole('button',{name:'确认提交'}).click();
+  expect((await upload).postDataBuffer()).toEqual(file.buffer);
+  expect(tickets).toEqual([expect.objectContaining({description:text,serviceCode:'INC-PC-TEST'})]);
+});
+
+test('mobile combined matching respects corrected text, file removal and access answers',async({page})=>{
+  await page.setViewportSize({width:390,height:844});await mockIntake(page);
+  const requests:unknown[]=[];
+  await page.route('**/api/v1/intake/interpret',async route=>{
+    const body=route.request().postDataJSON();requests.push(body);
+    await route.fulfill({json:{id:'combined',candidate:voiceCandidate(body.text,catalog,body.answer)}});
+  });
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  await page.getByRole('textbox',{name:/您遇到了什么/}).fill('打开时提示没有权限');
+  await page.getByLabel('添加附件').setInputFiles(await screenshotFile(page,'ERP Login Error','error.jpg'));
+  const reading=page.getByRole('textbox',{name:/截图文字/});
+  await expect(reading).toHaveValue(/ERP/i,{timeout:15000});
+  await reading.fill('ERP');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.getByRole('button',{name:'匹配服务',exact:true}).click();
+  await page.getByRole('button',{name:'以前可以，现在不行'}).click();
+  await expect(page.getByRole('textbox',{name:'详细情况'})).toHaveValue('打开时提示没有权限');
+  await expect(page.getByRole('textbox',{name:'问题标题'})).toHaveValue('打开时提示没有权限');
+  const body={text:'打开时提示没有权限\nERP',contentClass:'GENERAL'};
+  expect(requests).toEqual([body,{...body,answer:'EXISTING'}]);
+  await page.getByRole('button',{name:'更换服务'}).click();
+  await page.getByRole('button',{name:'重新匹配服务'}).click();
+  await expect(reading).toHaveValue('ERP');
+  await page.getByRole('button',{name:'移除 error.jpg'}).click();
+  await page.getByRole('button',{name:'匹配服务',exact:true}).click();
+  await expect(page.getByText('以前可以正常访问吗？')).toBeVisible();
+  expect(requests[2]).toEqual({...body,text:'打开时提示没有权限'});
+});
+
+test('OCR resource failure allows retry and keeps edited text through manual selection',async({page})=>{
+  await mockIntake(page);
+  await page.route('**/ocr/v7/eng.traineddata.gz',route=>route.fulfill({status:503,body:''}),{times:1});
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  await page.getByLabel('添加附件').setInputFiles(await screenshotFile(page,'ERP Login Error'));
+  await expect(page.getByText(/error.png：识别失败/)).toBeVisible({timeout:10000});
+  await page.getByRole('button',{name:'重新识别'}).click();
+  const reading=page.getByRole('textbox',{name:/截图文字/});
+  await expect(reading).toHaveValue(/ERP/i,{timeout:10000});
+  await reading.fill('ERP 登录失败');
+  await page.getByRole('combobox',{name:'一级目录'}).selectOption('信息化系统');
+  await page.getByRole('button',{name:'重新匹配服务'}).click();
+  await expect(reading).toHaveValue('ERP 登录失败');
+});
+
+test('blank, invalid and excess images retain manual fallback without sending data',async({page})=>{
+  await mockIntake(page);
+  const writes:string[]=[];
+  page.on('request',req=>{if(req.method()!=='GET')writes.push(req.url());});
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  await page.getByLabel('添加附件').setInputFiles([
+    await screenshotFile(page,'','blank.png'),{name:'bad.png',mimeType:'image/png',buffer:Buffer.from('invalid')},
+    await screenshotFile(page,'ERP Login Error','last.png'),{name:'oversize.png',mimeType:'image/png',buffer:Buffer.alloc(1048577)},
+  ]);
+  await expect(page.getByText(/oversize.png 的格式或大小/)).toBeVisible();
+  await expect(page.getByText(/仅识别前 2 张/)).toBeVisible();
+  await expect(page.getByText(/blank.png：未识别出清晰文字/)).toBeVisible({timeout:15000});
+  await expect(page.getByText(/bad.png：识别失败/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'匹配服务',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'移除 bad.png'}).click();
+  await expect(page.getByRole('textbox',{name:/截图文字/})).toHaveValue(/ERP/i,{timeout:10000});
+  await page.getByRole('combobox',{name:'一级目录'}).selectOption('电脑与外设');
+  await expect(page.getByRole('button',{name:'移除 blank.png'})).toBeVisible();
+  expect(writes).toEqual([]);
+});
 
 for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
   test(`incident intake progressively reveals fields and preserves draft at ${viewport.width}px`,async({page})=>{
@@ -221,4 +347,131 @@ test('opening intake from a catalog item keeps its selections and shows the full
   await expect(page.getByRole('combobox',{name:'二级分类'})).toHaveValue('ERP 系统');
   await expect(page.getByRole('combobox',{name:'服务类型'})).toHaveValue('INC-ERP-TEST');
   await expect(page.getByRole('textbox',{name:'问题标题'})).toBeVisible();
+});
+
+test('multimodal intake asks bounded questions, edits a proposal, records feedback and never creates a ticket automatically',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mockIntake(page,false,true);
+  const id1='00000000-0000-4000-a000-000000000021',id2='00000000-0000-4000-a000-000000000022';
+  const assistCalls:Record<string,unknown>[]=[],feedbackCalls:Record<string,unknown>[]=[],ticketCalls:unknown[]=[];
+  await page.route('**/api/v1/intake/assist',async route=>{
+    const body=route.request().postDataJSON() as Record<string,unknown>;assistCalls.push(body);
+    expect(body.consent).toBe(true);expect(body.contentClass).toBe('GENERAL');
+    expect(body.images).toHaveLength(1);
+    expect((body.images as {mimeType:string;data:string}[])[0].mimeType).toBe('image/jpeg');
+    expect((body.images as {mimeType:string;data:string}[])[0].data.length).toBeLessThan(1000000);
+    if(assistCalls.length===1)await route.fulfill({json:{id:id1,expiresAt:'2099-01-01T00:00:00.000Z',candidate:{
+      serviceCode:null,subject:'原始描述',description:'原始描述',fields:{},requiresReview:true,interpreter:'multimodal',round:0,
+      recommendation:{version:'catalog-v1',intent:'UNKNOWN',choices:[]},questions:[{id:'SYSTEM',label:'出现问题的是哪个系统、软件或设备？'}]}}});
+    else await route.fulfill({json:{id:id2,expiresAt:'2099-01-01T00:00:00.000Z',candidate:{
+      serviceCode:'INC-PC-TEST',subject:'电脑蓝屏',description:'用户补充后生成的可编辑描述',fields:{},requiresReview:true,
+      interpreter:'multimodal',round:1,confidence:.94,recommendation:{version:'catalog-v1',intent:'INC',choices:[{code:'INC-PC-TEST',formVersion:1,fields:{}}]},questions:[]}}});
+  });
+  await page.route('**/api/v1/intake/feedback',async route=>{
+    feedbackCalls.push(route.request().postDataJSON());await route.fulfill({json:{ok:true}});
+  });
+  await page.route('**/api/v1/tickets',async route=>{
+    if(route.request().method()==='POST'){ticketCalls.push(route.request().postDataJSON());await route.fulfill({json:{id:id2,number:'TEST'}});}
+    else await route.fallback();
+  });
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  const original='电脑屏幕显示蓝屏';
+  await page.getByRole('textbox',{name:/您遇到了什么/}).fill(original);
+  await page.getByLabel('添加附件').setInputFiles(await screenshotFile(page,'电脑蓝屏'));
+  await expect(page.getByRole('button',{name:'图文智能整理'})).toBeEnabled({timeout:15000});
+  await page.getByRole('button',{name:'图文智能整理'}).click();
+  await expect(page.getByLabel('智能整理草稿')).toContainText('出现问题的是哪个系统');
+  expect(assistCalls).toHaveLength(1);expect(ticketCalls).toEqual([]);
+  expect(assistCalls[0].text).toBe(original);
+  await page.getByRole('textbox',{name:/出现问题的是哪个/}).fill('办公电脑');
+  await page.getByRole('button',{name:'补充并继续'}).click();
+  await expect(page.getByRole('textbox',{name:/建议标题/})).toHaveValue('电脑蓝屏');
+  expect(assistCalls).toHaveLength(2);expect(assistCalls[1].parentDraftId).toBe(id1);
+  expect(assistCalls[1].answers).toEqual({SYSTEM:'办公电脑'});expect(ticketCalls).toEqual([]);
+  await page.getByRole('textbox',{name:/建议标题/}).fill('电脑启动蓝屏');
+  await page.getByRole('textbox',{name:/建议描述/}).fill('开机后出现蓝屏，尚未提交');
+  await page.getByRole('button',{name:'采用并核对草稿'}).click();
+  await expect(page.getByRole('combobox',{name:'一级目录'})).toHaveCount(0);
+  await expect(page.getByRole('textbox',{name:'问题标题'})).toHaveValue('电脑启动蓝屏');
+  await expect(page.getByRole('textbox',{name:'详细情况'})).toHaveValue('开机后出现蓝屏，尚未提交');
+  await expect(page.getByRole('button',{name:'匹配准确'})).toBeVisible();
+  expect(ticketCalls).toEqual([]);
+  await page.getByRole('button',{name:'匹配准确'}).click();
+  await expect(page.getByText('已记录匹配反馈')).toBeVisible();
+  expect(feedbackCalls).toEqual([{draftId:id2,outcome:'ACCEPTED',selectedServiceCode:'INC-PC-TEST'}]);
+  await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
+  await page.getByRole('combobox',{name:'紧急程度'}).selectOption('LOW');
+  await page.getByRole('button',{name:'核对信息'}).click();
+  await expect(page.getByRole('heading',{name:'确认报障信息'})).toBeVisible();
+  expect(ticketCalls).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test('disabled multimodal capability does not expose model action or transmit image data',async({page})=>{
+  const writes:string[]=[];page.on('request',request=>{if(request.method()!=='GET')writes.push(new URL(request.url()).pathname);});
+  await mockIntake(page,false,false);
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  await page.getByRole('textbox',{name:/您遇到了什么/}).fill('电脑偶发蓝屏');
+  await page.getByLabel('添加附件').setInputFiles(await screenshotFile(page,'蓝屏'));
+  await expect(page.getByRole('button',{name:'图文智能整理'})).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('multimodal drafts cannot be reused during regeneration or after source edits, and failures preserve input',async({page})=>{
+  await mockIntake(page,false,true);
+  let calls=0,release:(()=>void)|undefined;
+  const proposal={id:'00000000-0000-4000-a000-000000000031',expiresAt:'2099-01-01',candidate:{
+    serviceCode:'INC-PC-TEST',subject:'电脑蓝屏',description:'电脑蓝屏待排查',fields:{},requiresReview:true,
+    interpreter:'multimodal',round:0,questions:[],recommendation:{version:'catalog-v1',intent:'INC',choices:[{code:'INC-PC-TEST',formVersion:1,fields:{}}]}}};
+  await page.route('**/api/v1/intake/assist',async route=>{
+    calls++;
+    if(calls===2)await new Promise<void>(resolve=>{release=resolve;});
+    if(calls===3)await route.fulfill({status:503,json:{code:'INTAKE_UNAVAILABLE'}});
+    else await route.fulfill({json:proposal});
+  });
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  const source=page.getByRole('textbox',{name:/您遇到了什么/});await source.fill('电脑出现蓝屏');
+  await page.getByRole('button',{name:'图文智能整理'}).click();
+  await expect(page.getByRole('button',{name:'采用并核对草稿'})).toBeEnabled();
+  await page.screenshot({path:test.info().outputPath('multimodal-desktop.png'),fullPage:true});
+  await page.getByRole('button',{name:'图文智能整理'}).click();
+  await expect(page.getByRole('button',{name:'采用并核对草稿'})).toHaveCount(0);
+  await expect.poll(()=>!!release).toBe(true);
+  await source.fill('ERP现在无法登录');release!();
+  await expect(page.getByLabel('智能整理草稿')).toHaveCount(0);
+  await expect(source).toHaveValue('ERP现在无法登录');
+  await page.getByRole('button',{name:'图文智能整理'}).click();
+  await expect(page.getByRole('alert')).toContainText('原始内容已保留');
+  await expect(source).toHaveValue('ERP现在无法登录');
+  await source.fill('x'.repeat(4001));
+  await expect(page.getByRole('button',{name:'图文智能整理'})).toBeDisabled();
+  expect(calls).toBe(3);
+});
+
+test('matching feedback records a changed service and no-match without blocking manual intake',async({page})=>{
+  await mockIntake(page,false,true);
+  const id='00000000-0000-4000-a000-000000000041',feedback:unknown[]=[];
+  await page.route('**/api/v1/intake/assist',route=>route.fulfill({json:{id,expiresAt:'2099-01-01',candidate:{
+    serviceCode:null,subject:'故障待确认',description:'工作软件出现异常',fields:{},requiresReview:true,
+    interpreter:'multimodal',round:2,questions:[],recommendation:{version:'catalog-v1',intent:'UNKNOWN',choices:[]}}}}));
+  await page.route('**/api/v1/intake/feedback',async route=>{feedback.push(route.request().postDataJSON());
+    await route.fulfill({status:feedback.length===1?503:200,json:feedback.length===1?{code:'INTAKE_UNAVAILABLE'}:{ok:true}});});
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  await page.getByRole('textbox',{name:/您遇到了什么/}).fill('工作软件出现异常');
+  await page.getByRole('button',{name:'图文智能整理'}).click();
+  await page.getByRole('button',{name:'采用并核对草稿'}).click();
+  await page.getByRole('combobox',{name:'一级目录'}).selectOption('电脑与外设');
+  await page.getByRole('combobox',{name:'服务类型'}).selectOption('INC-PC-TEST');
+  await page.getByRole('button',{name:'已改选服务'}).click();
+  await expect(page.getByRole('button',{name:'已改选服务'})).toBeEnabled();
+  await expect(page.getByRole('textbox',{name:'问题标题'})).toHaveValue('故障待确认');
+  await page.getByRole('button',{name:'已改选服务'}).click();
+  await expect(page.getByText('已记录匹配反馈')).toBeVisible();
+  await page.getByRole('button',{name:'未匹配到合适服务'}).click();
+  await expect.poll(()=>feedback.length).toBe(3);
+  expect(feedback).toEqual([{draftId:id,outcome:'CHANGED',selectedServiceCode:'INC-PC-TEST'},
+    {draftId:id,outcome:'CHANGED',selectedServiceCode:'INC-PC-TEST'},{draftId:id,outcome:'NO_MATCH',selectedServiceCode:null}]);
+  await page.screenshot({path:test.info().outputPath('multimodal-mobile.png'),fullPage:true});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

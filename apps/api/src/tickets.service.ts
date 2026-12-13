@@ -275,7 +275,7 @@ export class TicketsService {
         draftEvidence=draft.rows[0].candidate?.priorityEvidence??null;
         const saved=draft.rows[0].candidate;
         const recommendation:IntakeRecommendation|undefined=saved?.recommendation;
-        if(saved?.channel==='text' && recommendation?.version==='catalog-v1') {
+        if(['text','multimodal'].includes(saved?.channel) && recommendation?.version==='catalog-v1') {
           const choices=recommendation.choices.map(choice=>choice.code);
           const selectedIndex=choices.indexOf(body.serviceCode);
           intakeFeedback={version:recommendation.version,intent:recommendation.intent,answer:recommendation.answer,
