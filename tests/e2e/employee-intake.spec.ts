@@ -4,6 +4,7 @@ import {dirname,join} from 'node:path';
 import type {CatalogItem} from '@itsm/contracts';
 import {test,expect} from './fixtures';
 import {voiceCandidate} from '../../apps/api/src/voice-catalog';
+import {DEFAULT_CALENDAR,DEFAULT_PRIORITY_POLICY,serviceHoursNotice,type ServiceCalendar} from '@itsm/contracts';
 
 const catalog:CatalogItem[]=[
   {code:'INC-ERP-TEST',name:'ERP 使用故障',description:'ERP 测试服务',type:'INC',formVersion:1,available:true,
@@ -30,6 +31,67 @@ async function mockIntake(page:Page,admin=false,assist=false){
   });
   await page.goto('/');
 }
+
+test('platform admin can hide and restore the intake notice across calendar reloads',async({page})=>{
+  await mockIntake(page,true);
+  let version=3,config:ServiceCalendar=structuredClone(DEFAULT_CALENDAR);
+  await page.route('**/api/v1/admin/priority-policy',route=>route.fulfill({json:{current:{config:DEFAULT_PRIORITY_POLICY,version:2,approved:true}}}));
+  await page.route('**/api/v1/admin/sla-calendar',route=>route.fulfill({json:{current:{config,version,approved:true}}}));
+  await page.route('**/api/v1/admin/sla-calendar/apply',route=>{
+    const body=route.request().postDataJSON();expect(body.expectedVersion).toBe(version);
+    config=body.config;return route.fulfill({json:{version:++version}});
+  });
+  await page.getByRole('button',{name:'分级与时限',exact:true}).click();
+  const panel=page.getByRole('region',{name:'服务日历配置'});
+  const toggle=panel.getByRole('checkbox',{name:'显示提单服务时间提示'});
+  await expect(toggle).toBeChecked();
+  for(const visible of [false,true]){
+    await page.setViewportSize(visible?{width:390,height:844}:{width:1440,height:1000});
+    await toggle.setChecked(visible);
+    await panel.getByLabel('日历变更原因').fill(visible?'显示提单提示':'暂时隐藏提单提示');
+    await panel.getByRole('checkbox',{name:/本次内容不含/}).check();
+    await panel.getByRole('button',{name:'保存并生效'}).click();
+    await expect(panel.getByRole('status')).toContainText('已保存并生效');
+    await expect(toggle).toBeEnabled();expect(config.showIntakeHours).toBe(visible);
+    await panel.getByRole('button',{name:'刷新服务日历'}).click();
+    await expect(toggle).toBeEnabled();await expect(toggle).toBeChecked({checked:visible});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  }
+});
+
+test('intake notice updates at lunch and disappears when disabled without losing the draft',async({page})=>{
+  await page.clock.install();
+  await mockIntake(page);
+  const config=structuredClone(DEFAULT_CALENDAR);
+  let time='2026-12-14T03:59:59Z';
+  await page.route('**/api/v1/service-hours',route=>route.fulfill({json:serviceHoursNotice(new Date(time),config)}));
+  await page.getByRole('button',{name:'提交报障',exact:true}).first().click();
+  const notice=page.getByText(/IT 常规服务时间/);
+  await expect(notice).toContainText('周一至周五 09:00–12:00、13:00–18:30');
+  const draft=page.getByRole('textbox',{name:/您遇到了什么/});await draft.fill('电脑无法开机');
+  await page.setViewportSize({width:390,height:844});
+  time='2026-12-14T04:00:00Z';await page.clock.fastForward(1100);
+  await expect(notice).toContainText('午休时段');await expect(notice).toContainText('今日 13:00');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  config.showIntakeHours=false;await page.clock.fastForward(61000);
+  await expect(notice).toHaveCount(0);await expect(draft).toHaveValue('电脑无法开机');
+  config.showIntakeHours=true;time='2026-12-18T11:00:00Z';await page.clock.fastForward(61000);
+  await expect(notice).toContainText('12 月 21 日（周一） 09:00');
+  await page.getByRole('combobox',{name:'一级目录'}).selectOption('电脑与外设');
+  await page.getByRole('combobox',{name:'服务类型'}).selectOption('INC-PC-TEST');
+  await page.getByRole('textbox',{name:'问题标题'}).fill('电脑无法开机');
+  await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
+  await page.getByRole('combobox',{name:'紧急程度'}).selectOption('LOW');
+  await page.getByRole('button',{name:'核对信息'}).click();
+  await expect(page.getByRole('heading',{name:'确认报障信息'})).toBeVisible();
+  await expect(notice).toContainText('12 月 21 日（周一） 09:00');
+  config.showIntakeHours=false;await page.clock.fastForward(61000);
+  await expect(notice).toHaveCount(0);
+  await page.route('**/api/v1/service-hours',route=>route.fulfill({status:503,json:{}}));
+  const refresh=page.waitForResponse(r=>r.url().endsWith('/service-hours')&&r.status()===503);
+  await page.clock.fastForward(61000);await refresh;
+  await expect(notice).toHaveCount(0);await expect(page.getByRole('button',{name:'确认提交'})).toBeEnabled();
+});
 
 async function screenshotFile(page:Page,text:string,name='error.png',width=540,height=108){
   const mimeType=name.endsWith('.jpg')?'image/jpeg':'image/png';

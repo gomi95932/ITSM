@@ -2,6 +2,7 @@ export type ServicePeriod = {startMinute:number; endMinute:number};
 export type ScheduleDay = {weekday:number; periods:ServicePeriod[]};
 export interface ServiceCalendar {
   timeZone:'Asia/Shanghai';
+  showIntakeHours?:boolean;
   weeklySchedule?:ScheduleDay[];
   startHour?:number; endHour?:number; // Immutable legacy calendars.
   holidays:string[]; workdays:string[];
@@ -33,10 +34,13 @@ export function validServiceCalendar(value:unknown):value is ServiceCalendar {
   const dates=(v:string[])=>Array.isArray(v)&&v.length<=730&&new Set(v).size===v.length&&v.every(d=>
     typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d);
   if(!dates(c.holidays)||!dates(c.workdays)||c.holidays.some(d=>c.workdays.includes(d)))return false;
-  if(exact(c,'endHour,holidays,startHour,timeZone,workdays'))return Number.isInteger(c.startHour)&&Number.isInteger(c.endHour)
+  const hasVisibility=Object.hasOwn(c,'showIntakeHours');
+  if(hasVisibility&&typeof c.showIntakeHours!=='boolean')return false;
+  const visibility=hasVisibility?'showIntakeHours,':'';
+  if(exact(c,`endHour,holidays,${visibility}startHour,timeZone,workdays`))return Number.isInteger(c.startHour)&&Number.isInteger(c.endHour)
     &&c.startHour!>=0&&c.endHour!<=24&&c.startHour!<c.endHour!;
   const week=c.weeklySchedule;
-  return exact(c,'holidays,timeZone,weeklySchedule,workdays')&&Array.isArray(week)&&week.length<=7
+  return exact(c,`holidays,${visibility}timeZone,weeklySchedule,workdays`)&&Array.isArray(week)&&week.length<=7
     &&week.every(d=>exact(d,'periods,weekday')&&Number.isInteger(d.weekday)&&d.weekday>=0&&d.weekday<=6
       &&Array.isArray(d.periods)&&d.periods.length<=8&&d.periods.every((p,i)=>exact(p,'endMinute,startMinute')
         &&Number.isInteger(p.startMinute)&&Number.isInteger(p.endMinute)&&p.startMinute>=0&&p.endMinute<=1440
@@ -85,4 +89,33 @@ export function serviceMinutes(start:Date,end:Date,calendar:ServiceCalendar,alwa
 }
 export function isServiceTime(clock:Date,calendar:ServiceCalendar){
   return serviceMinutes(clock,new Date(+clock+1),calendar)>0;
+}
+
+export type ServiceHoursNotice = {visible:false}|{
+  visible:true; name:string; hours:string; state:'OPEN'|'LUNCH'|'CLOSED';
+  nextStartAt:string|null; nextStartLabel:string|null; refreshAfterMs:number;
+};
+
+// The applicable schedule and its name can vary independently of the intake UI.
+export function serviceHoursNotice(clock:Date,calendar:ServiceCalendar,name='IT 常规服务时间'):ServiceHoursNotice {
+  if(calendar.showIntakeHours===false)return {visible:false};
+  const midnight=Math.floor((+clock+offset)/day)*day-offset;
+  const tomorrow=midnight+day;
+  const schedule={visible:true,name,hours:serviceHoursLabel(calendar)} as const;
+  // A valid calendar has at least one weekly window. Each holiday can remove one week.
+  const horizon=tomorrow+7*(calendar.holidays.length+1)*day;
+  let lastEnd:number|undefined;
+  for(const {from,to} of serviceWindows(new Date(midnight),new Date(horizon),calendar)){
+    if(to<=+clock){lastEnd=to;continue;}
+    if(from<=+clock)return {...schedule,state:'OPEN',nextStartAt:null,nextStartLabel:null,refreshAfterMs:to-+clock};
+    const local=new Date(from+offset),today=from<tomorrow;
+    const year=local.getUTCFullYear()===new Date(midnight+offset).getUTCFullYear()?'':`${local.getUTCFullYear()} 年 `;
+    const date=today?'今日':`${year}${local.getUTCMonth()+1} 月 ${local.getUTCDate()} 日（周${'日一二三四五六'[local.getUTCDay()]}）`;
+    // Only a gap between two shifts overlapping noon is described as lunch.
+    const lunch=today&&lastEnd!==undefined&&lastEnd<midnight+13*3600000&&from>midnight+12*3600000;
+    return {...schedule,state:lunch?'LUNCH':'CLOSED',nextStartAt:new Date(from).toISOString(),
+      nextStartLabel:`${date} ${minuteLabel(local.getUTCHours()*60+local.getUTCMinutes())}`,
+      refreshAfterMs:Math.min(from,tomorrow)-+clock};
+  }
+  throw new Error('INVALID_SERVICE_CALENDAR');
 }

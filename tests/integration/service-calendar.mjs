@@ -44,12 +44,15 @@ assert.equal(ok(await request('/admin/sla-calendar')).current.version,current.ve
 const review={expectedVersion:1,decision:'APPROVE',reason:'Independent fixture review'};
 assert.equal((await request(`/admin/sla-calendar/${proposal.id}/review`,'demo-admin-1',review)).status,403);
 const sibling=ok(await request('/admin/sla-calendar','demo-admin-1',{...body,id:randomUUID()}),201);
-const apply='/admin/sla-calendar/apply',direct={...body,id:randomUUID()};
+const apply='/admin/sla-calendar/apply',direct={...body,id:randomUUID(),config:{...config,showIntakeHours:false}};
+assert.equal((await request(apply,'employee-1',direct)).status,403);
 assert.equal((await request(apply,'agent-1',direct)).status,403);
 const race=await Promise.all([direct,{...direct,id:randomUUID()}].map(input=>request(apply,'demo-admin-1',input)));
 assert.deepEqual(race.map(r=>r.status).sort(),[201,409]);
 const applied=ok(race.find(r=>r.status===201),201);
 assert.equal(applied.version,current.version+1);
+assert.deepEqual(ok(await request('/service-hours','employee-1')),{version:applied.version,visible:false});
+assert.equal(ok(await request('/admin/sla-calendar')).current.config.showIntakeHours,false);
 assert.deepEqual(ok(await request(apply,'demo-admin-1',{...direct,id:applied.id}),201),applied);
 assert.equal(ok(await request('/admin/sla-calendar')).proposals.find(p=>p.id===proposal.id).status,'PENDING');
 assert.equal((await request(`/admin/sla-calendar/${proposal.id}/review`,'demo-admin-2',review)).status,409);
@@ -101,5 +104,6 @@ for(const resource of ['sla-calendar','priority-policy']){
   ok(await request(`/admin/${resource}/${concurrent.id}/review`,'demo-admin-2',{...review,decision:'REJECT'}),201);
 }
 ok(await request(apply,'demo-admin-1',{...body,id:randomUUID(),expectedVersion:current.version+1,config:current.config,reason:'Restore CI calendar'}),201);
+assert.equal(ok(await request('/service-hours','employee-1')).visible,current.config.showIntakeHours??true);
 assert.equal((await sql(`SELECT count(*) FROM operational_audits WHERE target_id=${q(proposal.id)} AND action IN ('SLA_CALENDAR_PROPOSED','SLA_CALENDAR_REJECT')`)).text,'2');
 console.log('Service calendar: administrator apply, concurrent conflict, replay, audit, immutable history, legacy review and SLA snapshots passed');

@@ -8,6 +8,7 @@ export * from './service-structure-template.js';
 export * from './waiting.js';
 export * from './overview.js';
 export {DEFAULT_CALENDAR,SLA_TARGETS,serviceMinutes,validServiceCalendar,weeklySchedule,minuteLabel,serviceHoursLabel,isServiceTime,type ServiceCalendar,type ScheduleDay} from './sla.js';
+export {serviceHoursNotice,type ServiceHoursNotice} from './sla.js';
 export { assignmentDeadline } from './assignment.js';
 export type {SupportChangeKind,SupportChangeInput,SupportChangeDecision,SupportGroupView,SupportChangeView,SupportMemberView,SupportStructureView,SupportMembersView,SupportPeopleView,SupportAuditView,SupportDependencyKind,SupportDependenciesView} from './support.js';
 export type {MemberPrivilege,MemberPrivilegeState,MemberPrivilegesView,MemberPrivilegesInput,MemberPrivilegesReceipt} from './support.js';

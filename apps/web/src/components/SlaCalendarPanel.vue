@@ -16,7 +16,7 @@ const makeup=computed(()=>config.value.weeklySchedule.find(d=>d.periods.length))
 const invalid=computed(()=>!validServiceCalendar(config.value));
 watch([config,reason],()=>{safe.value=false;id.value=createRequestKey();},{deep:true});
 function normalizeCalendar(value:ServiceCalendar){
-  return {timeZone:value.timeZone,weeklySchedule:structuredClone(weeklySchedule(value)),
+  return {timeZone:value.timeZone,showIntakeHours:value.showIntakeHours??true,weeklySchedule:structuredClone(weeklySchedule(value)),
     holidays:[...value.holidays],workdays:[...value.workdays]};
 }
 async function load(){busy.value=true;error.value='';try{
@@ -59,6 +59,7 @@ onMounted(load);
     <p v-if="error" class="error-banner" role="alert">{{error}}</p>
     <p v-if="notice" role="status">{{notice}}</p>
     <form class="action-form" @submit.prevent="apply">
+      <label class="checkbox-label"><input v-model="config.showIntakeHours" type="checkbox" :disabled="busy||!saved"/>显示提单服务时间提示</label>
       <div class="section-heading"><strong>每周服务时段</strong><button type="button" class="secondary" :disabled="busy||invalid||!config.weeklySchedule[0].periods.length" @click="copyMonday">将周一复制到周二至周五</button></div>
       <fieldset v-for="day in config.weeklySchedule" :key="day.weekday" class="weekday" :disabled="busy">
         <legend>{{label(day.weekday)}}</legend>

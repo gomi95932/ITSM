@@ -1,6 +1,45 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {DEFAULT_CALENDAR,serviceMinutes,validServiceCalendar} from '@itsm/contracts';
+import {assignmentDeadline,DEFAULT_CALENDAR,serviceHoursNotice,serviceMinutes,validServiceCalendar} from '@itsm/contracts';
+
+test('intake notice follows Shanghai service windows, including lunch, makeup days and holidays',()=>{
+  const cases=[
+    ['2026-12-14T08:59','CLOSED','今日 09:00'],
+    ['2026-12-14T09:00','OPEN',null],
+    ['2026-12-14T12:00','LUNCH','今日 13:00'],
+    ['2026-12-14T13:00','OPEN',null],
+    ['2026-12-18T18:30','CLOSED','12 月 21 日（周一） 09:00'],
+    ['2026-12-31T20:00','CLOSED','2027 年 1 月 4 日（周一） 09:00'],
+    ['2027-01-30T20:00','CLOSED','1 月 31 日（周日） 09:00'],
+    ['2027-01-31T09:00','OPEN',null],
+  ] as const;
+  for(const [time,state,label] of cases){
+    const at=new Date(time+':00+08:00'),notice=serviceHoursNotice(at,DEFAULT_CALENDAR);
+    assert.ok(notice.visible);assert.equal(notice.name,'IT 常规服务时间');
+    assert.equal(notice.state,state,time);assert.equal(notice.nextStartLabel,label,time);
+    if(label)assert.equal(notice.nextStartAt,assignmentDeadline(at,0,DEFAULT_CALENDAR).toISOString());
+    else assert.equal(notice.nextStartAt,null);
+  }
+  const custom=structuredClone(DEFAULT_CALENDAR);
+  custom.weeklySchedule![0].periods[1].startMinute=825;
+  const result=serviceHoursNotice(new Date('2026-12-14T04:00Z'),custom);
+  assert.ok(result.visible);assert.equal(result.nextStartLabel,'今日 13:45');assert.equal(result.refreshAfterMs,105*60000);
+  const always={...custom,holidays:[],weeklySchedule:Array.from({length:7},(_,weekday)=>({weekday,periods:[{startMinute:0,endMinute:1440}]}))};
+  const duty=serviceHoursNotice(new Date('2026-12-13T15:45Z'),always,'紧急值班');
+  assert.ok(duty.visible);assert.equal(duty.name,'紧急值班');assert.equal(duty.state,'OPEN');
+});
+
+test('hiding the intake notice does not affect SLA minutes or assignment deadlines',()=>{
+  const start=new Date('2026-12-14T03:30Z'),end=new Date('2026-12-14T05:30Z');
+  for(const base of [DEFAULT_CALENDAR,{timeZone:'Asia/Shanghai' as const,startHour:9,endHour:18,holidays:[],workdays:[]}]){
+    const hidden={...base,showIntakeHours:false};
+    assert.ok(validServiceCalendar(hidden));assert.deepEqual(serviceHoursNotice(start,hidden),{visible:false});
+    assert.ok(serviceHoursNotice(start,{...base,showIntakeHours:true}).visible);
+    assert.equal(serviceMinutes(start,end,hidden),serviceMinutes(start,end,base));
+    assert.deepEqual(assignmentDeadline(start,60,hidden),assignmentDeadline(start,60,base));
+    for(const showIntakeHours of [null,'false',0,{}])assert.equal(validServiceCalendar({...base,showIntakeHours}),false);
+  }
+});
 
 test('service calendars reject malformed dates, ambiguous days and invalid hours',()=>{
   assert.equal(validServiceCalendar(DEFAULT_CALENDAR),true);

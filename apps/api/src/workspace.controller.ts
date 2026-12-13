@@ -1,6 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Headers, HttpCode, NotFoundException, Param, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Headers, HttpCode, NotFoundException, Param, Post } from '@nestjs/common';
 import type { AccessAnswer, CatalogItem } from '@itsm/contracts';
-import {serviceHoursLabel} from '@itsm/contracts';
+import {serviceHoursNotice} from '@itsm/contracts';
 import { AuthService } from './auth.service.js';
 import { Database } from './database.service.js';
 import { IntakePolicyService } from './intake-policy.service.js';
@@ -23,10 +23,10 @@ export class WorkspaceController {
     await this.identity.identity(auth(h));
     return this.intake.config();
   }
-  @Get('service-hours') async serviceHours(@Headers() h:H){
+  @Get('service-hours') @Header('Cache-Control','no-store') async serviceHours(@Headers() h:H){
     await this.identity.identity(auth(h));
-    const {config,version}=(await this.db.pool.query('SELECT config,version FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0];
-    return {version,hours:serviceHoursLabel(config)};
+    const {config,version,clock}=(await this.db.pool.query('SELECT config,version,now() AS clock FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0];
+    return {version,...serviceHoursNotice(clock,config)};
   }
   @Get('catalog') async catalog(@Headers() h: H) {
     const actor = await this.identity.identity(auth(h));
