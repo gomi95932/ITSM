@@ -16,7 +16,6 @@ test('explicit proxy grant, ordinary GEN intake, correction and revocation stay 
   await page.getByRole('textbox',{name:'详细情况'}).fill('普通 IT 网络异常，请服务台定位。');
   await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
   await page.getByRole('combobox',{name:'紧急程度'}).selectOption('MEDIUM');
-  await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'核对信息'}).click();
   await expect(page.getByText('申请人：演示员工一（授权代报）')).toBeVisible();
   await page.getByRole('button',{name:'确认提交'}).click();
@@ -50,7 +49,6 @@ test('employee and IT workbench complete a real ticket round trip',async({page})
   await page.getByRole('textbox',{name:'详细情况'}).fill('今天无法登录 WMS，请协助排查。');
   await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
   await page.getByRole('combobox',{name:'紧急程度'}).selectOption('MEDIUM');
-  await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'核对信息'}).click();await expect(page.getByRole('heading',{name:'确认报障信息'})).toBeVisible();
   await page.getByRole('button',{name:'确认提交'}).click();await expect(page.getByRole('heading',{name:'E2E WMS 登录异常'})).toBeVisible();
   const ticketHash=await page.evaluate(()=>location.hash);
@@ -162,7 +160,6 @@ test('employee and IT workbench complete a real ticket round trip',async({page})
   await page.getByRole('combobox',{name:'一级目录',exact:true}).selectOption({label:'信息化系统'});
   await page.getByRole('button',{name:'语音输入',exact:true}).click();
   await page.getByRole('textbox',{name:'问题描述',exact:true}).fill('ERP 报错无法打开采购订单');
-  await page.getByRole('dialog').getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'整理为草稿'}).click();await expect(page.getByRole('textbox',{name:'问题标题'})).toHaveValue('ERP 报错无法打开采购订单');
   await page.screenshot({path:'test-results/intake-mobile.png',fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -178,8 +175,8 @@ test('security contact and rejected text remain usable on mobile without creatin
   const dialog=page.getByRole('dialog');
   await expect(dialog.getByRole('button',{name:'开始录音'})).toHaveCount(0);
   await dialog.getByRole('textbox',{name:'问题描述',exact:true}).fill('疑似入侵，请协助排查');
-  await expect(dialog.getByRole('button',{name:'整理为草稿'})).toBeDisabled();
-  await dialog.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
+  await expect(dialog.getByRole('checkbox',{name:/本次内容/})).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'整理为草稿'})).toBeEnabled();
   await dialog.getByRole('button',{name:'整理为草稿'}).click();
   await expect(dialog.getByRole('alert')).toContainText('此内容不能提交到普通工单或语音草稿');
   await expect(dialog).toBeVisible();
@@ -197,7 +194,6 @@ test('P1 work starts before a supervisor independently confirms priority',async(
   await page.getByRole('textbox',{name:'详细情况'}).fill('核心生产业务暂时不可用，请立即排查。');
   await page.getByRole('combobox',{name:'影响范围'}).selectOption('COMPANY');
   await page.getByRole('combobox',{name:'紧急程度'}).selectOption('HIGH');
-  await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'核对信息'}).click();await page.getByRole('button',{name:'确认提交'}).click();
   await expect(page.getByRole('heading',{name:'E2E P1 核心生产业务异常'})).toBeVisible();
   const hash=await page.evaluate(()=>location.hash);

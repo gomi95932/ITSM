@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Headers, HttpCode, NotFoundException, Param, Post } from '@nestjs/common';
-import type { CatalogItem } from '@itsm/contracts';
+import type { AccessAnswer, CatalogItem } from '@itsm/contracts';
 import { AuthService } from './auth.service.js';
 import { Database } from './database.service.js';
 import { IntakePolicyService } from './intake-policy.service.js';
@@ -7,7 +7,7 @@ import { ROLE_AUTHORIZATION_LOCK, ROLE_EFFECTIVE_SQL } from './role-policy.js';
 import { requestIntakePolicy } from './request-intake-policy.js';
 import { VoiceAsrService } from './voice-asr.service.js';
 import { voiceCandidate } from './voice-catalog.js';
-import { applyIntakeSuggestion, IntakeInterpreterService } from './intake-interpreter.service.js';
+import { applyIntakeSuggestion, IntakeInterpreterService, type IntakeCandidate } from './intake-interpreter.service.js';
 import { initialCatalogPath } from './catalog-navigation-policy.js';
 import {currentCatalogTree,directoryState} from './catalog-tree-store.js';
 type H = Record<string,string | undefined>;
@@ -132,14 +132,29 @@ export class WorkspaceController {
       ON CONFLICT(employee_id,bucket) DO UPDATE SET count=intake_rate_limits.count+1 RETURNING count`,[employee]);
     if (result.rows[0].count > 10) throw new BadRequestException({ code:'INTAKE_RATE_LIMITED' });
   }
+  @Post('intake/interpret') @HttpCode(200) async textIntake(@Headers() h:H,@Body() body:unknown) {
+    return this.createDraft(h,body,'text');
+  }
   @Post('voice/interpret') @HttpCode(200) async interpret(@Headers() h: H,@Body() body: unknown) {
+    return this.createDraft(h,body,'voice');
+  }
+  private async createDraft(h:H,body:unknown,channel:'text'|'voice') {
     const actor = await this.identity.identity(auth(h),true); await this.rateLimit(actor.id);
     const b = body as Record<string,unknown>;
-    if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some(k => !['text','contentClass'].includes(k)) || typeof b.text !== 'string' || !b.text.trim() || b.text.length > 4000) throw new BadRequestException({ code:'INVALID_TRANSCRIPT' });
-    await this.intake.requireGeneral(actor.id, b, 'voice-interpret');
+    const keys=channel==='text'?['text','contentClass','answer']:['text','contentClass'];
+    if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some(k => !keys.includes(k)) || typeof b.text !== 'string' || !b.text.trim() || b.text.length > 4000 ||
+      (b.answer!==undefined && !['EXISTING','NEW','UNSURE'].some(answer=>answer===b.answer))) throw new BadRequestException({ code:'INVALID_TRANSCRIPT' });
+    const policyChannel=channel==='text'?'text-interpret':'voice-interpret';
+    await this.intake.requireGeneral(actor.id, b, policyChannel);
     const visible=await this.catalog(h);
     const text=b.text.trim();
-    let candidate=await this.interpreter.interpret(text,visible.items);
+    const candidate=channel==='text'?voiceCandidate(text,visible.items,b.answer as AccessAnswer|undefined):await this.voiceDraft(h,text,visible.items);
+    await this.intake.requireGeneral(actor.id,{contentClass:'GENERAL',candidate},policyChannel);
+    const draft = await this.db.pool.query('INSERT INTO voice_drafts(employee_id,candidate) VALUES ($1,$2) RETURNING id,expires_at AS "expiresAt"',[actor.id,JSON.stringify({...candidate,channel})]);
+    return { ...draft.rows[0],candidate };
+  }
+  private async voiceDraft(h:H,text:string,items:CatalogItem[]):Promise<Omit<IntakeCandidate,'recommendation'>> {
+    let candidate=await this.interpreter.interpret(text,items);
     await this.identity.identity(auth(h),true);
     const current=await this.catalog(h);
     // The model call can outlive a catalog publication or identity change.
@@ -148,8 +163,7 @@ export class WorkspaceController {
       catch {candidate={...voiceCandidate(text,current.items),fallbackReason:'INTAKE_UNAVAILABLE'};}
     } else candidate={...voiceCandidate(text,current.items),...(candidate.fallbackReason?{fallbackReason:candidate.fallbackReason}:{}),
       ...(candidate.fallbackReason==='INTAKE_LOW_CONFIDENCE'?{serviceCode:null,fields:{},missingFields:['impact','urgency','serviceCode']}: {})};
-    await this.intake.requireGeneral(actor.id,{contentClass:'GENERAL',candidate},'voice-interpret');
-    const draft = await this.db.pool.query('INSERT INTO voice_drafts(employee_id,candidate) VALUES ($1,$2) RETURNING id,expires_at AS "expiresAt"',[actor.id,JSON.stringify(candidate)]);
-    return { ...draft.rows[0],candidate };
+    const {recommendation:_,...voice}=candidate;
+    return voice;
   }
 }
