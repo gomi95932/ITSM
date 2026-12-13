@@ -96,6 +96,16 @@ export interface TicketFeedback {
 
 export interface CatalogField { key: string; label: string; required: boolean; options?: string[] }
 export type AccessAnswer = 'EXISTING' | 'NEW' | 'UNSURE';
+export type IntakeQuestionId = 'SYSTEM' | 'SYMPTOM' | 'ACCESS_HISTORY';
+export interface IntakeQuestion { id:IntakeQuestionId; label:string; options?:{value:string;label:string}[] }
+export interface IntakeAssistCandidate {
+  serviceCode:string|null;subject:string;description:string;fields:Record<string,string>;
+  requiresReview:true;interpreter:string;recommendation:IntakeRecommendation;
+  questions:IntakeQuestion[];round:number;confidence?:number;fallbackReason?:string;
+}
+export interface IntakeAssistResult { id:string;expiresAt:string;candidate:IntakeAssistCandidate }
+export interface IntakeAssistConfig { enabled:boolean;maxImages:number;maxImageBytes:number;maxRounds:number }
+export type IntakeMatchFeedback = 'ACCEPTED' | 'CHANGED' | 'NO_MATCH';
 export interface IntakeRecommendation {
   version: 'catalog-v1';
   intent: 'INC' | 'REQ' | 'ACCESS' | 'UNKNOWN';

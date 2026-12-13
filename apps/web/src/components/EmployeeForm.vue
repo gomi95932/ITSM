@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed,nextTick,onBeforeUnmount,onMounted,ref,watch } from 'vue';
-import { ArrowLeft,ArrowRight,Check,LoaderCircle,Mic,Paperclip,Search,Square,X } from 'lucide-vue-next';
-import type { AccessAnswer,CatalogItem,CreateTicketInput,DelegationView,Impact,IntakeRecommendation,TicketReceipt,Urgency,PriorityEvidence } from '@itsm/contracts';
+import { ArrowLeft,ArrowRight,Check,LoaderCircle,Mic,Paperclip,Search,Square,X,Sparkles,ThumbsUp,ThumbsDown } from 'lucide-vue-next';
+import type { AccessAnswer,CatalogItem,CreateTicketInput,DelegationView,Impact,IntakeRecommendation,TicketReceipt,Urgency,PriorityEvidence,IntakeAssistConfig,IntakeAssistResult,IntakeMatchFeedback } from '@itsm/contracts';
 import { api,ApiError,errorText } from '../api';
 import { createRequestKey } from '../request-key';
 import ContentBoundary from './ContentBoundary.vue';
 import {categoryId,categoryName,systemId,systemName} from '../catalog-path';
 import {attachmentAccept,attachmentMime,attachmentSize,uploadTicketAttachment} from '../ticket-attachments';
 import {captureScreenToFile} from '../screen-capture';
+import {imageLimit,useIntakeRecognition} from '../intake-recognition';
+import {localOcr} from '../local-ocr';
+import {intakeImage} from '../intake-image';
 
 const props=defineProps<{ catalog:CatalogItem[]; initialCode?:string }>();
 const emit=defineEmits<{ close:[]; created:[id:string] }>();
@@ -26,13 +29,21 @@ const isRequest=computed(()=>service.value?.type==='REQ');
 const requestNeedsApproval=computed(()=>isRequest.value&&service.value?.maxValidityDays!=null);
 const attachmentConfig=ref<{configured:boolean;maxBytes:number}>();
 const attachments=ref<{id:string;file:File;state:'ready'|'uploaded'|'failed'|'blocked';message?:string}[]>([]);
+const {readings,recognizing,recognizedText,matchText,imageCount}=useIntakeRecognition(attachments,description,category,localOcr);
 const attachmentError=ref('');
+const assistConfig=ref<IntakeAssistConfig>();
+const assistResult=ref<IntakeAssistResult>();
+const assistAnswers=ref<Record<string,string>>({}),assistSubject=ref(''),assistDescription=ref('');
+const feedbackNotice=ref(''),feedbackBusy=ref(false),feedbackDraft=ref<{id:string;serviceCode:string|null}>();
+let assistRequest:AbortController|undefined;
+const assisting=ref(false);
 const createdTicket=ref<TicketReceipt>();
 const pendingAttachments=computed(()=>attachments.value.some(item=>item.state==='ready'||item.state==='failed'));
 onMounted(async()=>{
   try {attachmentConfig.value=await api<typeof attachmentConfig.value>('/attachment-config');}
   catch {attachmentConfig.value={configured:false,maxBytes:0};}
 });
+onMounted(async()=>{try{assistConfig.value=await api<IntakeAssistConfig>('/intake/assist-config');}catch{assistConfig.value=undefined;}});
 function addFiles(files:File[]) {
   const config=attachmentConfig.value;
   if(!config?.configured||busy.value||createdTicket.value)return;
@@ -97,7 +108,7 @@ const accessOptions=[{value:'EXISTING',label:'以前可以，现在不行'},
   {value:'NEW',label:'首次申请开通'},{value:'UNSURE',label:'不确定'}] as const;
 const matching=ref(false),compact=ref(false);
 let matchRequest:AbortController|undefined;
-let suggestedTitle='',generatedTitle='';
+let suggestedTitle='',generatedTitle='',imageDescription='';
 function adoptTitle(){
   if(suggestedTitle&&(!subject.value.trim()||subject.value===generatedTitle)){
     generatedTitle=suggestedTitle;subject.value=suggestedTitle;
@@ -112,36 +123,94 @@ function servicePath(item:CatalogItem) {
   const names=item.navigation?.path.map(node=>node.name)??item.navigationPath??[];
   return [...names,...(item.navigation||names.at(-1)===item.name?[]:[item.name])].join(' / ')||item.name;
 }
-function cancelMatch(){matchRequest?.abort();matchRequest=undefined;matching.value=false;}
+function cancelMatch(){matchRequest?.abort();matchRequest=undefined;matching.value=false;assistRequest?.abort();assistRequest=undefined;assisting.value=false;}
 function resetMatch(){
   cancelMatch();recommendation.value=undefined;suggestedTitle='';draftNotice.value='';error.value='';
+  assistResult.value=undefined;assistAnswers.value={};feedbackNotice.value='';feedbackDraft.value=undefined;
   if(!category.value)draftId.value=undefined;
 }
+watch([recognizedText,recognizing],()=>{if(!category.value)resetMatch();});
+watch(()=>attachments.value.map(item=>item.id).join(','),()=>{if(!category.value)resetMatch();});
+function skipRecognition(){
+  for(const row of readings.value)if(row.state==='pending')row.state='skipped';
+}
 function chooseMatch(item:CatalogItem,values:Record<string,string>={}) {
+  if(!description.value.trim()&&recognizedText.value){
+    imageDescription=recognizedText.value;description.value=imageDescription;
+  }
   serviceCode.value=item.code;fields.value={...values};compact.value=true;adoptTitle();
   draftNotice.value='';error.value='';
 }
 function startOver(){
+  if(imageDescription&&description.value===imageDescription&&imageDescription===recognizedText.value){
+    description.value='';
+    if(subject.value===generatedTitle)subject.value='';
+  }
+  imageDescription='';
   resetMatch();compact.value=false;category.value='';changeCategory();draftId.value=undefined;
   priorityEvidence.value=undefined;
 }
 async function matchService(answer?:AccessAnswer){
-  const text=description.value.trim();
-  if(matching.value||!contentReady.value||!text||text.length>4000||category.value)return;
+  const text=matchText.value;
+  if(matching.value||assisting.value||recognizing.value||!contentReady.value||!text||text.length>4000||category.value)return;
   const controller=new AbortController();matchRequest=controller;matching.value=true;error.value='';
   const timer=setTimeout(()=>controller.abort(),8000);
   try {
     const result=await api<{id:string;candidate:{subject:string;serviceCode:string|null;recommendation:IntakeRecommendation}}>(
       '/intake/interpret',{method:'POST',body:{text,contentClass:'GENERAL',answer},signal:controller.signal});
-    if(controller!==matchRequest||disposed||category.value||description.value.trim()!==text)return;
+    if(controller!==matchRequest||disposed||category.value||matchText.value!==text)return;
     const candidate=result.candidate;
     recommendation.value=candidate.recommendation;draftId.value=result.id;
-    suggestedTitle=candidate.subject;
+    feedbackDraft.value={id:result.id,serviceCode:candidate.serviceCode};feedbackNotice.value='';
+    suggestedTitle=recognizedText.value&&description.value.trim()?Array.from(description.value.trim().replace(/\s+/g,' ')).slice(0,80).join(''):candidate.subject;
     const first=choices.value[0];
     if(first&&candidate.serviceCode===first.item.code)chooseMatch(first.item,first.fields);
   }catch(e){
     if(controller===matchRequest)error.value=e instanceof ApiError?errorText(e):'服务匹配暂不可用，可手动选择目录。';
   }finally{clearTimeout(timer);if(controller===matchRequest){matching.value=false;matchRequest=undefined;}}
+}
+async function assistService(followup=false){
+  if(!assistConfig.value?.enabled||assisting.value||matching.value||recognizing.value||category.value||description.value.length>4000)return;
+  const parent=followup?assistResult.value:undefined;
+  if(parent&&parent.candidate.questions.some(q=>!assistAnswers.value[q.id]?.trim()))return;
+  const text=description.value,ocrText=recognizedText.value,answers={...assistAnswers.value};
+  if(!followup){assistResult.value=undefined;assistAnswers.value={};feedbackDraft.value=undefined;feedbackNotice.value='';}
+  const controller=new AbortController();cancelMatch();assistRequest=controller;assisting.value=true;error.value='';
+  const timer=setTimeout(()=>controller.abort(),45000);
+  try{
+    const images=[];
+    for(const row of readings.value.slice(0,2))images.push(await intakeImage(row.file,controller.signal));
+    const result=await api<IntakeAssistResult>('/intake/assist',{method:'POST',signal:controller.signal,body:{
+      text,ocrText,images,consent:true,contentClass:'GENERAL',
+      ...(parent?{parentDraftId:parent.id,answers}:{})}});
+    if(controller!==assistRequest||disposed||category.value||description.value!==text||recognizedText.value!==ocrText)return;
+    assistResult.value=result;assistAnswers.value={};
+    assistSubject.value=result.candidate.subject;assistDescription.value=result.candidate.description;
+    feedbackDraft.value={id:result.id,serviceCode:result.candidate.serviceCode};feedbackNotice.value='';
+    if(result.candidate.fallbackReason==='INTAKE_UNAVAILABLE')error.value='智能整理暂不可用，已保留文字匹配建议，也可手动选择服务。';
+  }catch(e){if(controller===assistRequest)error.value=e instanceof ApiError?errorText(e):'智能整理未完成，原始内容已保留，可继续匹配服务或手动选择。';}
+  finally{clearTimeout(timer);if(controller===assistRequest){assistRequest=undefined;assisting.value=false;}}
+}
+async function adoptAssist(){
+  const result=assistResult.value;if(assisting.value||!result||result.candidate.questions.length)return;
+  cancelMatch();
+  // Editing the description invalidates recognition state. Install the accepted draft afterwards.
+  description.value=assistDescription.value.trim();subject.value=assistSubject.value.trim();
+  await nextTick();
+  generatedTitle=subject.value;suggestedTitle=subject.value;
+  recommendation.value=result.candidate.recommendation;draftId.value=result.id;
+  feedbackDraft.value={id:result.id,serviceCode:result.candidate.serviceCode};
+  const item=props.catalog.find(i=>i.available&&i.code===result.candidate.serviceCode);
+  if(item)chooseMatch(item);
+  assistResult.value=undefined;
+}
+async function sendMatchFeedback(outcome:IntakeMatchFeedback){
+  const draft=feedbackDraft.value;if(!draft||feedbackBusy.value)return;
+  feedbackBusy.value=true;feedbackNotice.value='';
+  try{await api('/intake/feedback',{method:'POST',body:{draftId:draft.id,outcome,selectedServiceCode:outcome==='NO_MATCH'?null:serviceCode.value}});
+    feedbackNotice.value='已记录匹配反馈';}
+  catch(e){feedbackNotice.value=errorText(e);}
+  finally{feedbackBusy.value=false;}
 }
 const voiceOpen=ref(false),transcript=ref(''),recording=ref(false),voiceBusy=ref(false),consent=ref(false),canRecord=ref(false),voiceError=ref(''),recordedSeconds=ref(0);
 const requestingMic=ref(false),voiceTranscribing=ref(false);
@@ -260,7 +329,7 @@ async function submit() {
     <p v-if="draftNotice&&!review" role="status" class="muted">{{draftNotice}}</p>
     <form v-if="!review" class="request-form" @submit.prevent="check">
       <div>
-        <label>{{!category?'您遇到了什么 IT 问题？':isRequest?'申请说明':'详细情况'}} <span class="required">*</span><textarea v-model="description" required maxlength="10000" rows="5" :aria-describedby="attachmentConfig?.configured?'form-attachment-hint':undefined" :placeholder="isRequest?'说明申请用途及所需范围':'例如：今天早上电脑开机后一直蓝屏'" @input="resetMatch" @paste="pasteScreenshot"/></label>
+        <label>{{!category?'您遇到了什么 IT 问题？':isRequest?'申请说明':'详细情况'}} <span v-if="category||!attachmentConfig?.configured" class="required">*</span><textarea v-model="description" :required="!!category" maxlength="10000" rows="5" :aria-describedby="attachmentConfig?.configured?'form-attachment-hint':undefined" :placeholder="isRequest?'说明申请用途及所需范围':!category&&attachmentConfig?.configured?'例如：电脑开机后一直蓝屏，也可直接粘贴报错截图':'例如：今天早上电脑开机后一直蓝屏'" @input="resetMatch" @paste="pasteScreenshot"/></label>
         <div v-if="attachmentConfig?.configured" class="draft-attachments">
           <div class="attachment-tools">
             <label class="file-picker"><Paperclip :size="16"/> 添加附件<input type="file" multiple :accept="attachmentAccept" @change="selectFiles"/></label>
@@ -269,12 +338,43 @@ async function submit() {
           <p id="form-attachment-hint" class="caption">最多 5 个附件，每个不超过 {{attachmentSize(attachmentConfig.maxBytes)}}，支持粘贴 PNG/JPG 截图。</p>
           <p v-if="attachmentError" class="error-banner" role="alert">{{attachmentError}}</p>
           <ul v-if="attachments.length"><li v-for="(item,index) in attachments" :key="item.id"><span>{{item.file.name}} · {{attachmentSize(item.file.size)}}</span><button type="button" class="icon-button" :title="'移除 '+item.file.name" :aria-label="'移除 '+item.file.name" @click="attachments.splice(index,1)"><X :size="16"/></button></li></ul>
+          <div v-if="!category&&readings.length" class="image-evidence">
+            <p v-if="imageCount>imageLimit" class="caption">仅识别前 {{imageLimit}} 张图片，其余图片保留为附件。</p>
+            <div v-if="recognizing" class="match-options"><LoaderCircle class="spin" :size="16"/><span role="status">正在本机识别截图…</span><button type="button" class="text-button" @click="skipRecognition">跳过识别</button></div>
+            <template v-for="row in readings" :key="row.id">
+              <label v-if="row.state==='ready'">截图文字 · {{row.file.name}}<textarea v-model="row.text" rows="2" maxlength="1000" placeholder="已排除此截图的文字"/></label>
+              <div v-else-if="row.state!=='pending'" class="match-options">
+                <span role="status">{{row.file.name}}：{{row.state==='failed'?'识别失败':row.state==='skipped'?'已跳过识别':'未识别出清晰文字'}}。附件已保留，可输入描述或手动选择目录。</span>
+                <button type="button" class="text-button" :disabled="matching" @click="resetMatch();row.state='pending'">重新识别</button>
+              </div>
+            </template>
+            <p v-if="recognizedText" class="caption">“匹配服务”仅发送文字。建单后会上传原图，如有敏感信息请移除图片并先打码。</p>
+          </div>
         </div>
         <p v-else-if="attachmentConfig" class="caption">当前环境尚未开放附件上传。</p>
       </div>
       <template v-if="!category">
         <ContentBoundary v-model="contentSafe" :show-declaration="requireIntakeDeclaration"/>
-        <p v-if="description.trim().length>4000" role="status">描述超过 4000 字，请手动选择服务，原文将保留。</p>
+        <template v-if="assistConfig?.enabled">
+          <button type="button" class="secondary" :disabled="assisting||matching||recognizing||description.length>4000||(!matchText&&!readings.length)" @click="assistService()"><LoaderCircle v-if="assisting" class="spin" :size="16"/><Sparkles v-else :size="16"/>{{assisting?'正在整理':'图文智能整理'}}</button>
+          <p class="caption">点击后将描述及前两张图片的压缩副本发送至公司配置的图片理解服务，请先移除敏感内容或打码。</p>
+        </template>
+        <section v-if="assistResult" class="assist-draft" aria-label="智能整理草稿">
+          <template v-if="assistResult.candidate.questions.length">
+            <label v-for="question in assistResult.candidate.questions" :key="question.id">{{question.label}}
+              <select v-if="question.options" v-model="assistAnswers[question.id]"><option value="" disabled>请选择</option><option v-for="option in question.options" :key="option.value" :value="option.value">{{option.label}}</option></select>
+              <input v-else v-model="assistAnswers[question.id]" maxlength="300"/>
+            </label>
+            <button type="button" class="secondary" :disabled="assisting||assistResult.candidate.questions.some(q=>!assistAnswers[q.id]?.trim())" @click="assistService(true)"><ArrowRight :size="16"/>补充并继续</button>
+          </template>
+          <template v-else>
+            <label>建议标题<input v-model="assistSubject" maxlength="80"/></label>
+            <label>建议描述<textarea v-model="assistDescription" rows="5" maxlength="4000"/></label>
+            <p v-if="assistResult.candidate.serviceCode" role="status">建议服务 · {{props.catalog.find(i=>i.code===assistResult?.candidate.serviceCode)?.name}}</p>
+            <button type="button" class="secondary" :disabled="assisting||!assistSubject.trim()||!assistDescription.trim()" @click="adoptAssist"><Check :size="16"/>采用并核对草稿</button>
+          </template>
+        </section>
+        <p v-if="matchText.length>4000" role="status">匹配文字超过 4000 字，请精简文字或手动选择服务，原文将保留。</p>
         <div v-else-if="recommendation?.intent==='ACCESS'" class="match-options">
           <strong>以前可以正常访问吗？</strong>
           <button v-for="option in accessOptions" :key="option.value" type="button" class="secondary" :disabled="matching||!contentReady" @click="matchService(option.value)">{{option.label}}</button>
@@ -284,13 +384,18 @@ async function submit() {
           <button v-for="choice in choices" :key="choice.item.code" type="button" class="secondary" @click="chooseMatch(choice.item,choice.fields)">{{servicePath(choice.item)}}</button>
           <button v-if="fallback" type="button" class="secondary" @click="chooseMatch(fallback)">请服务台协助分类 · {{fallback.name}}</button>
         </div>
-        <button v-else type="button" class="primary" :disabled="!description.trim()||matching||!contentReady" @click="matchService()"><LoaderCircle v-if="matching" class="spin" :size="16"/><Search v-else :size="16"/>{{matching?'正在匹配':'匹配服务'}}</button>
+        <button v-else type="button" class="primary" :disabled="!matchText||matchText.length>4000||recognizing||matching||assisting||!contentReady" @click="matchService()"><LoaderCircle v-if="matching" class="spin" :size="16"/><Search v-else :size="16"/>{{matching?'正在匹配':'匹配服务'}}</button>
       </template>
       <div v-if="compact&&service" class="match-result" role="status">
         <strong>{{servicePath(service)}}</strong>
         <button type="button" class="text-button" @click="compact=false">更换服务</button>
       </div>
-      <label v-else class="category-picker">{{category?'一级目录':'或手动选择一级目录'}}<select v-model="category" :required="!!category" aria-label="一级目录" @change="changeCategory"><option value="" disabled>请选择</option><option v-for="item in categories" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
+      <div v-if="feedbackDraft" class="match-options">
+        <button v-if="serviceCode" type="button" class="text-button" :disabled="feedbackBusy||busy" @click="sendMatchFeedback(serviceCode===feedbackDraft.serviceCode?'ACCEPTED':'CHANGED')"><ThumbsUp :size="16"/>{{serviceCode===feedbackDraft.serviceCode?'匹配准确':'已改选服务'}}</button>
+        <button type="button" class="text-button" :disabled="feedbackBusy||busy" @click="sendMatchFeedback('NO_MATCH')"><ThumbsDown :size="16"/>未匹配到合适服务</button>
+        <span v-if="feedbackNotice" role="status">{{feedbackNotice}}</span>
+      </div>
+      <label v-if="!compact||!service" class="category-picker">{{category?'一级目录':'或手动选择一级目录'}}<select v-model="category" :required="!!category" aria-label="一级目录" @change="changeCategory"><option value="" disabled>请选择</option><option v-for="item in categories" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
       <template v-if="category">
       <button v-if="!compact" type="button" class="text-button rematch" @click="startOver"><Search :size="15"/>重新匹配服务</button>
       <label v-if="!compact&&systems.length">二级分类<select v-model="system" aria-label="二级分类" @change="changeSystem"><option value="">全部</option><option v-for="item in systems" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
@@ -352,6 +457,10 @@ async function submit() {
 .category-picker{margin-top:24px;padding-top:20px;border-top:1px solid #dfe5e8}
 .rematch{margin:-12px 0 12px}
 .draft-attachments{margin-top:10px}
+.image-evidence{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere;font-size:14px;padding-block:8px}
+.assist-draft{display:grid;gap:12px;padding-block:16px;border-block:1px solid #dfe5e8;min-width:0}
+.assist-draft input,.assist-draft textarea,.assist-draft select{max-width:100%;min-width:0}
+.image-evidence .match-options span{min-width:0;flex:1 1 160px}
 .attachment-tools,.file-picker{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .file-picker{position:relative;cursor:pointer;border:1px solid #cbd3d8;border-radius:6px;background:#fff;padding:0 12px;min-height:38px;font-size:13px}
 .file-picker:hover{background:#f2f6f5}
