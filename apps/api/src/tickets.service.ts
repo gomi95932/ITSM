@@ -6,7 +6,7 @@ import { transition } from './ticket-state.js';
 import { Database } from './database.service.js';
 import { AuthService, type AuthHeaders, type Identity } from './auth.service.js';
 import { SlaService } from './sla.service.js';
-import type { OperationsConfig } from '@itsm/contracts';
+import type { IntakeRecommendation, OperationsConfig } from '@itsm/contracts';
 import { IntakePolicyService } from './intake-policy.service.js';
 import { ownershipDenial } from './ticket-ownership.js';
 import { canDispatch, canManageContinuity, canAdministerTickets, platformAdminSql, ROLE_AUTHORIZATION_LOCK } from './role-policy.js';
@@ -268,10 +268,19 @@ export class TicketsService {
       const previous = await this.claim(client, actor.id, 'create', key, body);
       if (previous) return previous as TicketReceipt;
       let draftEvidence:unknown=null;
+      let intakeFeedback:object|undefined;
       if (body.draftId) {
         const draft = await client.query('SELECT id,candidate FROM voice_drafts WHERE id=$1 AND employee_id=$2 AND expires_at>now() AND ticket_id IS NULL FOR UPDATE',[body.draftId,actor.id]);
         if (!draft.rowCount) throw new ConflictException({ code:'DRAFT_EXPIRED' });
         draftEvidence=draft.rows[0].candidate?.priorityEvidence??null;
+        const saved=draft.rows[0].candidate;
+        const recommendation:IntakeRecommendation|undefined=saved?.recommendation;
+        if(saved?.channel==='text' && recommendation?.version==='catalog-v1') {
+          const choices=recommendation.choices.map(choice=>choice.code);
+          const selectedIndex=choices.indexOf(body.serviceCode);
+          intakeFeedback={version:recommendation.version,intent:recommendation.intent,answer:recommendation.answer,
+            choices,selectedIndex,selection:selectedIndex>=0?'SUGGESTED':body.serviceCode===recommendation.fallbackCode?'FALLBACK':'MANUAL'};
+        }
       }
       const service=await this.catalogFor(client,actor.id,requester,body.serviceCode,body.formVersion,body.fields,true);
       const request=service.type==='REQ';
@@ -302,7 +311,7 @@ export class TicketsService {
         }
       }
       await this.record(client, ticket, actor.id, 'SUBMIT_AND_ROUTE', null, { groupId: ticket.owner_group_id,requesterId:requester,submittedById:actor.id,delegationId:body.delegationId??null,serviceCode:body.serviceCode,routing:service.routingSnapshot,
-        initialPriority:ticket.priority,priorityPolicyVersion:policy.version,impact:body.impact,urgency:body.urgency,aiEvidence:draftEvidence }, requestId);
+        initialPriority:ticket.priority,priorityPolicyVersion:policy.version,impact:body.impact,urgency:body.urgency,aiEvidence:draftEvidence,intakeFeedback }, requestId);
       if (ticket.priority_review_state === 'PENDING') {
         await client.query("INSERT INTO priority_review_signals(ticket_id,kind) VALUES ($1,'CANDIDATE')",[ticket.id]);
         await this.record(client,ticket,actor.id,'P1_CANDIDATE',ticket.status,{ priority:'P1',reviewState:'PENDING',responseStarted:true },requestId,ticket);

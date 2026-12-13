@@ -95,6 +95,14 @@ export interface TicketFeedback {
 }
 
 export interface CatalogField { key: string; label: string; required: boolean; options?: string[] }
+export type AccessAnswer = 'EXISTING' | 'NEW' | 'UNSURE';
+export interface IntakeRecommendation {
+  version: 'catalog-v1';
+  intent: 'INC' | 'REQ' | 'ACCESS' | 'UNKNOWN';
+  choices: {code:string; formVersion:number; fields:Record<string,string>}[];
+  fallbackCode: string | null;
+  answer?: AccessAnswer;
+}
 export interface CatalogItem { code: string; name: string; description: string; type: TicketType; formVersion: number; fields: CatalogField[]; available: boolean; published?:boolean; unavailableReason?:'UNPUBLISHED'|'OUT_OF_SCOPE'|'NOT_READY'|'DIRECTORY_DISABLED'|'DIRECTORY_UNASSIGNED'|'SYSTEM_MAPPING_MISMATCH'; maxValidityDays?: number | null; navigationPath?:string[]; navigationOrder?:number; navigation?:import('./catalog-navigation.js').CatalogNavigationSnapshot|null }
 export type {CatalogNavigationEntry,CatalogNavigationView,CatalogTreeNode,CatalogTreeView,CatalogNavigationSnapshot} from './catalog-navigation.js';
 export {catalogTreePath,catalogTreeSnapshot} from './catalog-navigation.js';

@@ -90,6 +90,19 @@ function controllerFixture(interpreter:IntakeInterpreterService,revoke=false,cha
   const controller=new WorkspaceController(db,identity,new IntakePolicyService(db),{} as VoiceAsrService,interpreter);
   return {controller,writes};
 }
+test('text intake checks content locally, never calls the model or accepts a supplied service',async()=>{
+  const fixture=controllerFixture({interpret:async()=>assert.fail('text must stay local')} as unknown as IntakeInterpreterService);
+  const input={text,contentClass:'GENERAL'};
+  for(const invalid of [{text},{...input,text:'疑似入侵'},{...input,serviceCode:'CUSTOM-BIZ'},{...input,answer:'bad'},{...input,contentClass:'SECURITY_SENSITIVE'}]) {
+    await assert.rejects(fixture.controller.textIntake({},invalid));
+  }
+  const result=await fixture.controller.textIntake({},input);
+  assert.equal(result.candidate.serviceCode,'CUSTOM-BIZ');
+  assert.equal(result.candidate.requiresReview,true);
+  const inserts=fixture.writes.filter(w=>String(w[0]).includes('INSERT INTO voice_drafts'));
+  assert.equal(inserts.length,1);assert.equal(JSON.parse((inserts[0][1] as string[])[1]).channel,'text');
+  assert.equal(JSON.stringify(fixture.writes).includes('INSERT INTO tickets'),false);
+});
 test('interpretation rechecks identity and catalog before persisting and never creates a ticket',async()=>{
   const interpreter={interpret:async()=>applyIntakeSuggestion(suggestion,text,catalog)} as unknown as IntakeInterpreterService;
   const valid=controllerFixture(interpreter);

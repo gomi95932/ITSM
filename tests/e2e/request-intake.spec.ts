@@ -18,7 +18,6 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     await page.getByRole('combobox',{name:'目标系统'}).selectOption('WMS');
     await page.getByRole('textbox',{name:'申请用途'}).fill('库存查询');
     await page.getByRole('spinbutton',{name:'申请有效天数'}).fill('30');
-    await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
     await page.getByRole('button',{name:'核对信息',exact:true}).click();
     await expect(page.getByRole('heading',{name:'确认申请信息'})).toBeVisible();
     await expect(page.getByText('30 天',{exact:true})).toBeVisible();

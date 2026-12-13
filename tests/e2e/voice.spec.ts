@@ -33,16 +33,15 @@ test('approved recording requires consent, produces an editable draft and never 
   const dialog=page.getByRole('dialog');
   await expect(dialog.getByRole('button',{name:'开始录音'})).toBeDisabled();
   await dialog.getByRole('checkbox',{name:'同意将本次录音发送至公司批准的内部转写服务'}).check();
-  await expect(dialog.getByRole('button',{name:'开始录音'})).toBeDisabled();
-  await dialog.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).first().check();
+  await expect(dialog.getByRole('checkbox',{name:/本次内容/})).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'开始录音'})).toBeEnabled();
   await dialog.getByRole('button',{name:'开始录音'}).click();
   await expect(dialog.getByRole('status')).toContainText('已录音');
   await dialog.getByRole('button',{name:'停止录音'}).click();
   await expect(dialog.getByRole('textbox',{name:'问题描述',exact:true})).toHaveValue('WMS 无法登录，请协助排查');
   expect(transcriptions).toBe(1);expect(creates).toBe(0);
   await dialog.getByRole('textbox',{name:'问题描述',exact:true}).fill('WMS 无法登录，已确认不是密码错误');
-  await expect(dialog.getByRole('button',{name:'整理为草稿'})).toBeDisabled();
-  await dialog.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).last().check();
+  await expect(dialog.getByRole('button',{name:'整理为草稿'})).toBeEnabled();
   for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]] as const){
     await page.setViewportSize({width,height});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -61,7 +60,6 @@ test('cancelled audio never uploads and failed transcription preserves typed tex
   const dialog=page.getByRole('dialog');
   await dialog.getByRole('textbox',{name:'问题描述',exact:true}).fill('已经输入的描述需要保留');
   await dialog.getByRole('checkbox',{name:'同意将本次录音发送至公司批准的内部转写服务'}).check();
-  await dialog.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).first().check();
   await dialog.getByRole('button',{name:'开始录音'}).click();await dialog.getByRole('button',{name:'取消本次录音'}).click();
   await expect(dialog.getByRole('button',{name:'开始录音'})).toBeEnabled();expect(calls).toBe(0);
   await dialog.getByRole('button',{name:'开始录音'}).click();await dialog.getByRole('button',{name:'停止录音'}).click();
@@ -77,7 +75,6 @@ test('microphone denial preserves text and delayed permission after cancel stops
   const dialog=page.getByRole('dialog');
   await dialog.getByRole('textbox',{name:'问题描述',exact:true}).fill('保留这段输入');
   await dialog.getByRole('checkbox',{name:'同意将本次录音发送至公司批准的内部转写服务'}).check();
-  await dialog.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).first().check();
   await dialog.getByRole('button',{name:'开始录音'}).click();
   await expect(dialog.getByRole('alert')).toContainText('未获得麦克风权限');
   await expect(dialog.getByRole('textbox',{name:'问题描述',exact:true})).toHaveValue('保留这段输入');
@@ -106,7 +103,6 @@ test('semantic draft suggestions stay editable and low confidence requires manua
     requiresReview:true,interpreter:'internal-model',confidence:0.9,missingFields:['impact','urgency'],
   }}}));
   await dialog.getByRole('textbox',{name:'问题描述',exact:true}).fill('三楼 WMS 登录后一直转圈');
-  await dialog.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).last().check();
   await dialog.getByRole('button',{name:'整理为草稿'}).click();
   await expect(page.getByRole('textbox',{name:'问题标题'})).toHaveValue('WMS 登录后无响应');
   await expect(page.getByRole('combobox',{name:'服务类型'})).toHaveValue('INC-BIZ');
@@ -119,7 +115,6 @@ test('semantic draft suggestions stay editable and low confidence requires manua
     confidence:0.4,fallbackReason:'INTAKE_LOW_CONFIDENCE',
   }}}));
   await dialog.getByRole('textbox',{name:'问题描述',exact:true}).fill('现场问题需要协助');
-  await dialog.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).last().check();
   await dialog.getByRole('button',{name:'整理为草稿'}).click();
   await expect(page.getByRole('combobox',{name:'服务类型'})).toHaveValue('');
   await expect(page.getByRole('status')).toContainText('暂时无法确定服务');

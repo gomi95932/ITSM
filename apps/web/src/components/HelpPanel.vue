@@ -12,9 +12,9 @@ type Guide = { id: string; title: string; icon: 'user' | 'admin'; sections: Sect
 const guides: Guide[] = [
   {
     id: 'user', title: '普通用户指南', icon: 'user', sections: [
-      { id: 'submit', title: '提交报障', summary: '从服务目录选择服务，填写问题描述并提交，系统会自动派单。', image: '/help/submit.png', steps: [
-        { title: '打开「服务目录」', text: '在左侧导航选择服务目录，找到与问题最匹配的服务项。' },
-        { title: '填写报障内容', text: '填写问题标题、详细描述，并选择影响范围与紧急程度。' },
+      { id: 'submit', title: '提交报障', summary: '先描述问题，再确认服务。也可以直接手动选择目录。', image: '/help/submit.png', steps: [
+        { title: '描述问题', text: '在「我提交的工单」中点击「提交报障」，描述遇到的情况，点击「匹配服务」。' },
+        { title: '核对服务', text: '确认或更换服务，补充必填信息，选择影响范围与紧急程度。' },
         { title: '提交工单', text: '确认信息无误后提交，系统会根据服务配置自动派给对应工程师。' },
       ] },
       { id: 'track', title: '查看工单进度', summary: '在「我提交的工单」随时查看状态和处理记录。', image: '/help/track.png', steps: [

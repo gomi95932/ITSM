@@ -133,7 +133,6 @@ test('intake uploads selected files and pasted screenshots, and retries without 
   await expect(description).toHaveValue('A synthetic incident with a log and screenshot');
   await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
   await page.getByRole('combobox',{name:'紧急程度'}).selectOption('MEDIUM');
-  await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'核对信息'}).click();
   await page.getByRole('button',{name:'确认提交'}).click();
   await expect(page.getByRole('heading',{name:'工单已提交'})).toBeVisible();

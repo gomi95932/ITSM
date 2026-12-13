@@ -75,7 +75,6 @@ test('catalog grouping preserves service selection and the existing incident sub
   await page.getByRole('combobox',{name:'影响范围'}).selectOption('INDIVIDUAL');
   await page.getByRole('combobox',{name:'紧急程度'}).selectOption('LOW');
   await page.getByRole('textbox',{name:'所在地点'}).fill('测试办公室');
-  await page.getByRole('checkbox',{name:'本次内容不含密码、密钥及安全事件证据'}).check();
   await page.getByRole('button',{name:'核对信息',exact:true}).click();
   await page.getByRole('button',{name:'确认提交',exact:true}).click();
   await expect(page.getByRole('heading',{name:`目录分组回归 ${suffix}`,exact:true})).toBeVisible();

@@ -46,7 +46,14 @@ const catalog=await request('/catalog');assert.equal(catalog.data.items.find(i=>
 for(const code of ['INC-NONEXISTENT','INC-TRIAGE-OFF','INC-TRIAGE-HIDDEN'])assert.equal((await create(requester,{serviceCode:code})).status,400);
 assert.equal((await create(requester,{serviceCode:'REQ-ACCOUNT'})).status,201,'REQ without an approval policy routes directly');
 assert.equal((await create(requester,{requesterId:'employee-2'})).status,400);
-const cancelCreated=await create();assert.equal(cancelCreated.status,201,JSON.stringify(cancelCreated));
+const draft=await request('/intake/interpret',requester,{text:'不确定应该找谁协助'});
+assert.equal(draft.status,200);assert.equal(draft.data.candidate.serviceCode,null);
+assert.equal(draft.data.candidate.recommendation.fallbackCode,'GEN-OTHER');
+const cancelCreated=await create(requester,{draftId:draft.data.id});assert.equal(cancelCreated.status,201,JSON.stringify(cancelCreated));
+assert.deepEqual(JSON.parse(await sql(`SELECT detail->'intakeFeedback' FROM ticket_events
+  WHERE ticket_id=${quote(cancelCreated.data.id)} AND action='SUBMIT_AND_ROUTE'`)),
+  {version:'catalog-v1',intent:'INC',choices:[],selectedIndex:-1,selection:'FALLBACK'});
+assert.equal(JSON.stringify((await request(`/tickets/${cancelCreated.data.id}`)).data).includes('intakeFeedback'),false);
 assert.equal(await sql(`SELECT count(*) FROM ticket_responsibility_history WHERE ticket_id=${quote(cancelCreated.data.id)}
   AND revision=1 AND source='CREATED' AND service_type='GEN' AND service_code='GEN-OTHER'`),'1',
   'GEN creation must commit with its responsibility observation');
