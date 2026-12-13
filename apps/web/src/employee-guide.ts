@@ -1,6 +1,6 @@
 export type HelpFigure = { image: string; caption: string };
 export type HelpStep = { title: string; text: string; figure?: HelpFigure; example?: string };
-export type HelpSection = { id: string; title: string; summary: string; steps: HelpStep[]; image?: string };
+export type HelpSection = { id: string; title: string; summary: string; steps: HelpStep[] };
 
 const shot = (name: string, caption: string): HelpFigure => ({ image: `/help/intake-${name}.png`, caption });
 

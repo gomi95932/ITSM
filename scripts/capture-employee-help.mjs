@@ -137,10 +137,10 @@ try {
   await page.getByRole('button', {name: '下一章'}).click();
   await page.getByRole('heading', {name: '权限追问与手动改选'}).waitFor();
   await page.setViewportSize({width: 390, height: 844});
-  const chapters = page.locator('.doc-sidebar button');
+  const chapters = page.getByLabel('选择指南章节');
   let figures = 0;
   for (let i = 0; i < 9; i++) {
-    await chapters.nth(i).click();
+    await chapters.selectOption({ index: i });
     const images = page.locator('.doc-content img');
     figures += await images.count();
     await images.evaluateAll(nodes => Promise.all(nodes.map(img => { img.loading = 'eager'; return img.decode(); })));
