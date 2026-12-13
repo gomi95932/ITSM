@@ -146,7 +146,7 @@ async function timers() {
     await client.query('SELECT pg_advisory_xact_lock_shared(71820512)');
     await client.query('SELECT id FROM request_approvals WHERE ticket_id=$1 FOR UPDATE',[id]);
     await client.query('SELECT id FROM request_fulfillments WHERE ticket_id=$1 FOR UPDATE',[id]);
-    const result = await client.query(`SELECT t.*,s.cycle,s.priority AS sla_priority,s.calendar_snapshot,s.started_at,s.responded_at,s.completed_at,s.paused_at,s.paused_minutes,s.response_target,s.resolution_target,s.priority_obligations,s.pause_history,clock_timestamp() AS clock
+    const result = await client.query(`SELECT t.*,s.cycle,s.priority AS sla_priority,s.calendar_snapshot,s.template_snapshot,s.started_at,s.responded_at,s.completed_at,s.paused_at,s.paused_minutes,s.response_target,s.resolution_target,s.priority_obligations,s.pause_history,clock_timestamp() AS clock
       FROM tickets t JOIN sla_cycles s ON s.ticket_id=t.id AND s.cycle=(SELECT max(cycle) FROM sla_cycles WHERE ticket_id=t.id)
       WHERE t.id=$1 AND t.status NOT IN ('CLOSED','CANCELLED','REJECTED') FOR UPDATE OF t SKIP LOCKED`,[id]);
     for (const row of result.rows) {
@@ -159,7 +159,7 @@ async function timers() {
         continue;
       }
       for(const measurement of prioritySlaMeasurements({...row,priority:row.sla_priority},row.clock))
-      for (const base of [measurement.responseMinutes > measurement.responseTarget ? 'RESPONSE_BREACH' : '',measurement.resolutionMinutes > measurement.resolutionTarget ? 'RESOLUTION_BREACH' : ''].filter(Boolean)) {
+      for (const base of [measurement.responseMinutes > measurement.responseTarget ? 'RESPONSE_BREACH' : '',measurement.resolutionOverdue ? 'RESOLUTION_BREACH' : ''].filter(Boolean)) {
         const kind=measurement.id==='original'?base:`${base}:${measurement.id}`;
         const signal = await client.query('INSERT INTO sla_signals(ticket_id,cycle,kind) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING kind',[row.id,row.cycle,kind]);
         if (signal.rowCount) await record(client,row,'SLA_BREACH',{ cycle:row.cycle,kind,priority:measurement.priority },row.status,row.status);

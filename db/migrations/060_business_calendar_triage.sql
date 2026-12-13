@@ -1,0 +1,1 @@
+ALTER TABLE ticket_triage_responsibilities ADD COLUMN calendar_snapshot jsonb;

@@ -89,8 +89,6 @@ async function poll(client: PoolClient, row: Delivery, userId: string, options: 
   const delivered = [receipt?.read_user_id_list,receipt?.unread_user_id_list].some(includesRecipient);
   if (excluded || !delivered) return retryLater(client,row,'DELIVERY_NOT_CONFIRMED');
   await recordState(client,row.id,'DELIVERED',null);
-  if (['ACCEPT','ACCEPT_HANDOVER','ACCEPT_OFFER'].includes(row.action) && row.employee_id===row.requester_id)
-    await client.query('UPDATE sla_cycles SET responded_at=now() WHERE ticket_id=$1 AND cycle=1 AND responded_at IS NULL',[row.ticket_id]);
 }
 
 export async function deliverNotification(options: Options): Promise<boolean> {

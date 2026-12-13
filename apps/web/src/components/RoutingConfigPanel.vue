@@ -18,13 +18,13 @@ const props=defineProps<{user:SessionUser}>();
 const groups=ref<Group[]>([]),policies=ref<Policy[]>([]),proposals=ref<Proposal[]>([]);
 const busy=ref(false),loading=ref(true),error=ref(''),adding=ref(false);
 const kind=ref<'ASSIGNMENT_POLICY'|'FALLBACK'>('ASSIGNMENT_POLICY'),groupId=ref(''),priority=ref('P3');
-const enabled=ref(true),receiveMinutes=ref(60),startHour=ref(9),endHour=ref(18),validDays=ref(30);
-const holidays=ref(''),workdays=ref(''),fallbackGroupId=ref(''),reason=ref(''),safe=ref(false);
+const enabled=ref(true),receiveMinutes=ref(60),validDays=ref(30);
+const fallbackGroupId=ref(''),reason=ref(''),safe=ref(false);
 const proposalId=ref(createRequestKey()),proposalDates=ref<{validFrom:string;validTo:string}>();
 const decision=ref<{item:Proposal;action:'APPROVE'|'REJECT'}>(),decisionReason=ref(''),decisionSafe=ref(false);
 const active=computed(()=>policies.value.find(p=>p.groupId===groupId.value&&p.priority===priority.value));
 const selected=computed(()=>groups.value.find(g=>g.id===groupId.value));
-watch([kind,groupId,priority,enabled,receiveMinutes,startHour,endHour,validDays,holidays,workdays,fallbackGroupId,reason],()=>{
+watch([kind,groupId,priority,enabled,receiveMinutes,validDays,fallbackGroupId,reason],()=>{
   safe.value=false;proposalId.value=createRequestKey();proposalDates.value=undefined;
 });
 watch(decisionReason,()=>decisionSafe.value=false);
@@ -42,10 +42,7 @@ function config(){
   if(kind.value==='FALLBACK')return {fallbackGroupId:fallbackGroupId.value||null};
   if(!enabled.value)return {enabled:false};
   proposalDates.value??={validFrom:new Date().toISOString(),validTo:new Date(Date.now()+validDays.value*86400000).toISOString()};
-  const dates=(v:string)=>v.split(',').map(s=>s.trim()).filter(Boolean);
-  return {enabled:true,receiveMinutes:receiveMinutes.value,
-    calendar:{timeZone:'Asia/Shanghai',startHour:startHour.value,endHour:endHour.value,
-      holidays:dates(holidays.value),workdays:dates(workdays.value)},...proposalDates.value};
+  return {enabled:true,receiveMinutes:receiveMinutes.value,...proposalDates.value};
 }
 async function propose(){
   if(busy.value||!safe.value||!selected.value||!reason.value.trim())return;
@@ -94,11 +91,8 @@ onMounted(load);
           <label class="check-label"><input v-model="enabled" type="checkbox"/>启用接收时限</label>
           <template v-if="enabled"><div class="config-grid">
             <label>接收分钟<input v-model.number="receiveMinutes" type="number" min="1" max="10080" required/></label>
-            <label>开始时<input v-model.number="startHour" type="number" min="0" max="23" required/></label>
-            <label>结束时<input v-model.number="endHour" type="number" min="1" max="24" required/></label>
             <label>有效天数<input v-model.number="validDays" type="number" min="1" max="366" required/></label>
-          </div><label>假日（YYYY-MM-DD，逗号分隔）<input v-model="holidays" placeholder="可留空"/></label>
-          <label>补班日（YYYY-MM-DD，逗号分隔）<input v-model="workdays" placeholder="可留空"/></label></template>
+          </div><p class="muted">接收时限及主备切换按「分级与时限」中的服务日历累计。</p></template>
           <p v-if="active" class="muted">当前 {{active.receiveMinutes}} 分钟，至 {{formatDate(active.validTo)}}</p>
         </template>
         <template v-else><label>无成员时转至<select v-model="fallbackGroupId"><option value="">不设置备用组</option><option v-for="g in groups.filter(g=>g.id!==groupId)" :key="g.id" :value="g.id">{{g.name}}</option></select></label><p class="muted">当前：{{selected?.fallbackGroupId?label(selected.fallbackGroupId):'未配置'}}</p></template>

@@ -223,6 +223,12 @@ try{
   for(const [label,end] of [['return',async id=>action(id,engineer.id,'DECLINE_HANDOVER',{reason:'Wrong engineer'})],
     ['timeout',async id=>{
       await pool.query("UPDATE tickets SET assignment_due_at=clock_timestamp()-interval '1 second' WHERE id=$1",[id]);
+      const open={timeZone:'Asia/Shanghai',holidays:[],workdays:[],weeklySchedule:Array.from({length:7},(_,weekday)=>({weekday,periods:[{startMinute:0,endMinute:1440}]}))};
+      const closedDay=(await pool.query("SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS day")).rows[0].day;
+      await pool.query('INSERT INTO sla_calendars(version,config) VALUES(2,$1)',[{...open,holidays:[closedDay]}]);
+      await expireAssignments(pool,async()=>assert.fail('no expiry on a closed day'));
+      assert.equal((await row(id)).pending_assignee_id,engineer.id);
+      await pool.query('INSERT INTO sla_calendars(version,config) VALUES(3,$1)',[open]);
       await expireAssignments(pool,async(client,current,kind,detail)=>{
         await client.query(`INSERT INTO ticket_events(id,ticket_id,actor_id,action,from_status,to_status,detail,request_id)
           VALUES($1,$2,'system:scheduler',$3,$4,$4,$5,$6)`,

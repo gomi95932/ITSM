@@ -56,15 +56,29 @@ try{
   tickets=new TicketsService(db,{},new SlaService(),{requireGeneral:async()=>{}});
   routing=new RoutingConfigService(db,{requireGeneral:async()=>{}});
   await structure();
+  const open={timeZone:'Asia/Shanghai',holidays:[],workdays:[],weeklySchedule:Array.from({length:7},(_,weekday)=>({weekday,periods:[{startMinute:0,endMinute:1440}]}))};
+  const today=(await pool.query(`SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS today`)).rows[0].today;
+  await pool.query('INSERT INTO sla_calendars(version,config) VALUES(2,$1)',[{...open,holidays:[today]}]);
   let legacy;
   await check('Disabled by default; existing tickets retain manual routing',async()=>{
     legacy=await create();assert.equal((await get(legacy.id)).pending_assignee_id,null);assert.equal(await run(legacy.id),undefined);
     await policy();await maintainAutomaticDispatch(pool);assert.equal(await run(legacy.id),undefined);
   });
+  await check('Closed day blocks overdue backup even after the current calendar changes; automatic receipts do not count',async()=>{
+    const t=await create();
+    assert.equal((await get(t.id)).pending_assignee_id,'agent-1');
+    await expire(t.id);
+    await pool.query('INSERT INTO sla_calendars(version,config) VALUES(3,$1)',[open]);
+    await maintainAutomaticDispatch(pool);
+    assert.equal((await get(t.id)).pending_assignee_id,'agent-1');
+    assert.equal((await attempts(t.id)).length,1);
+    await action(t.id,'employee-1','CANCEL',{reason:'Synthetic cleanup'});
+  });
   await check('Primary receives first offer, other engineers cannot claim; accepted ticket closes normally',async()=>{
     const t=await create(),row=await get(t.id);assert.equal(row.pending_assignee_id,'agent-1');assert.equal(row.assignee_id,null);
     await assert.rejects(action(t.id,'agent-3','ACCEPT',{comment:'Cannot steal reserved offer'}));
     await action(t.id,'agent-1','ACCEPT_OFFER',{comment:'Primary accepts'});assert.equal((await run(t.id)).state,'ACCEPTED');
+    assert.ok((await pool.query('SELECT responded_at FROM sla_cycles WHERE ticket_id=$1',[t.id])).rows[0].responded_at);
     await close(t.id,'agent-1');assert.equal((await attempts(t.id))[0].state,'ACCEPTED');
   });
   await check('Primary decline transfers atomically to backup; retries do not duplicate offers',async()=>{

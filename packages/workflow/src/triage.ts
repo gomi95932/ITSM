@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
+import {assignmentDeadline,isServiceTime,DEFAULT_CALENDAR,type ServiceCalendar} from '@itsm/contracts';
 
 const eligible=(t:any)=>!t.assignee_id&&!t.pending_assignee_id&&
   ['QUEUED','IN_PROGRESS','WAITING_USER','WAITING_VENDOR'].includes(t.status);
@@ -27,16 +28,19 @@ export async function ensureTriage(client:PoolClient,ticketId:string,reason:stri
   if(old&&old.stage!=='COMPLETED')return true;
   const policy=(await client.query('SELECT * FROM triage_policy_versions ORDER BY version DESC LIMIT 1')).rows[0];
   if(!policy?.enabled)return false;
+  const current=(await client.query('SELECT config,clock_timestamp() AS clock FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0];
+  const calendar:ServiceCalendar=current.config,clock:Date=current.clock;
   const primary=await active(client,policy.primary_employee_id),backup=await active(client,policy.backup_employee_id);
   const stage=primary?'PRIMARY':backup?'BACKUP':'ESCALATED',coordinator=primary?policy.primary_employee_id:backup?policy.backup_employee_id:null;
   const r=(await client.query(`INSERT INTO ticket_triage_responsibilities
-    (ticket_id,policy_version,primary_employee_id,backup_employee_id,reminder_minutes,coordinator_id,stage,reason,due_at)
-    VALUES($1,$2,$3,$4,$5::integer,$6,$7,$8,CASE WHEN $6::text IS NULL THEN NULL ELSE clock_timestamp()+$5::integer*interval '1 minute' END)
+    (ticket_id,policy_version,primary_employee_id,backup_employee_id,reminder_minutes,coordinator_id,stage,reason,due_at,calendar_snapshot)
+    VALUES($1,$2,$3,$4,$5::integer,$6,$7,$8,CASE WHEN $6::text IS NULL THEN NULL ELSE $9::timestamptz END,$10)
     ON CONFLICT(ticket_id) DO UPDATE SET policy_version=EXCLUDED.policy_version,primary_employee_id=EXCLUDED.primary_employee_id,
       backup_employee_id=EXCLUDED.backup_employee_id,reminder_minutes=EXCLUDED.reminder_minutes,coordinator_id=EXCLUDED.coordinator_id,
-      stage=EXCLUDED.stage,reason=EXCLUDED.reason,due_at=EXCLUDED.due_at,generation=ticket_triage_responsibilities.generation+1,
+      stage=EXCLUDED.stage,reason=EXCLUDED.reason,due_at=EXCLUDED.due_at,calendar_snapshot=EXCLUDED.calendar_snapshot,generation=ticket_triage_responsibilities.generation+1,
       checked_at=clock_timestamp(),updated_at=clock_timestamp() RETURNING *`,
-    [ticketId,policy.version,policy.primary_employee_id,policy.backup_employee_id,policy.reminder_minutes,coordinator,stage,reason])).rows[0];
+    [ticketId,policy.version,policy.primary_employee_id,policy.backup_employee_id,policy.reminder_minutes,coordinator,stage,reason,
+      coordinator?assignmentDeadline(clock,policy.reminder_minutes,calendar):null,JSON.stringify(calendar)])).rows[0];
   await client.query('UPDATE tickets SET version=version+1,updated_at=clock_timestamp() WHERE id=$1',[ticketId]);
   await record(client,t,r,stage==='PRIMARY'?'TRIAGE_ASSIGNED':stage==='BACKUP'?'TRIAGE_TRANSFERRED':'TRIAGE_ESCALATED',actor,old);
   return true;
@@ -62,12 +66,19 @@ export async function maintainTriage(db:Pick<Pool,'query'|'connect'>){
         else{
           const r=(await c.query(`SELECT *,clock_timestamp() AS clock FROM ticket_triage_responsibilities WHERE ticket_id=$1 FOR UPDATE`,[t.id])).rows[0];
           await c.query('UPDATE ticket_triage_responsibilities SET checked_at=clock_timestamp() WHERE ticket_id=$1',[t.id]);
-          if(r.stage!=='ESCALATED'&&(!await active(c,r.coordinator_id)||r.due_at<=r.clock)){
+          if(!r.calendar_snapshot){
+            const calendar:ServiceCalendar=(await c.query('SELECT config FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0]?.config??DEFAULT_CALENDAR;
+            const due=r.coordinator_id?assignmentDeadline(r.updated_at,r.reminder_minutes,calendar):null;
+            await c.query('UPDATE ticket_triage_responsibilities SET calendar_snapshot=$2,due_at=$3,updated_at=clock_timestamp() WHERE ticket_id=$1',
+              [t.id,JSON.stringify(calendar),due]);
+            await c.query('COMMIT');continue;
+          }
+          if(r.stage!=='ESCALATED'&&isServiceTime(r.clock,r.calendar_snapshot)&&(!await active(c,r.coordinator_id)||r.due_at<=r.clock)){
             const backup=r.stage==='PRIMARY'&&await active(c,r.backup_employee_id)?r.backup_employee_id:null;
             const next=(await c.query(`UPDATE ticket_triage_responsibilities SET coordinator_id=$2,stage=$3,
-              due_at=CASE WHEN $2::text IS NULL THEN NULL ELSE clock_timestamp()+reminder_minutes*interval '1 minute' END,
+              due_at=$4,
               generation=generation+1,updated_at=clock_timestamp() WHERE ticket_id=$1 RETURNING *`,
-              [t.id,backup,backup?'BACKUP':'ESCALATED'])).rows[0];
+              [t.id,backup,backup?'BACKUP':'ESCALATED',backup?assignmentDeadline(r.clock,r.reminder_minutes,r.calendar_snapshot):null])).rows[0];
             await c.query('UPDATE tickets SET version=version+1,updated_at=clock_timestamp() WHERE id=$1',[t.id]);
             await record(c,t,next,backup?'TRIAGE_TRANSFERRED':'TRIAGE_ESCALATED','system:scheduler',r);
           }

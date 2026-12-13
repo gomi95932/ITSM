@@ -27,7 +27,7 @@ onMounted(load);
 <template>
   <section aria-label="分级与时限配置">
     <div class="section-heading"><h2>分级与时限 · V{{version}}</h2><button class="icon-button" aria-label="刷新分级配置" title="刷新" :disabled="busy" @click="load"><RefreshCw :size="18"/></button></div>
-    <p class="muted">{{approved?'已生效':'试行配置'}} · P1 连续计时，P2–P4 按服务日历计时</p>
+    <p class="muted">{{approved?'已生效':'试行配置'}} · P1–P4 均按服务日历计时</p>
     <p v-if="error" role="alert" class="error-banner">{{error}}</p>
     <p v-if="notice" role="status">{{notice}}</p>
     <form @submit.prevent="apply" class="action-form">

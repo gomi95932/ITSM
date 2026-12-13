@@ -29,7 +29,7 @@ const selectedOwner = ref('ALL');
 const selectedService = ref('');
 const groups = ref<{id:string;name:string}[]>([]), loading = ref(false), error = ref('');
 type Item = { id:string;number:string;createdAt:string;status:string;priority:string;initialPriority:string;priorityChangeCount:number;reopenCount:number;rating:number|null;
-  cycles:{cycle:number;obligations:{id:string;priority:string;breached:boolean}[]}[];
+  cycles:{cycle:number;resolutionBaselineOnly?:boolean;pauseHistory?:{from:string;to:string|null}[];obligations:{id:string;priority:string;breached:boolean}[]}[];
   serviceCode:string;serviceName:string;acceptedHandoverCount:number;
   waiting:TicketWaiting|null;
   assigneeId:string|null;assigneeName:string|null;assigneeActive:boolean|null;
@@ -150,7 +150,9 @@ const completion = (item:Item, type:Report['serviceType']) => item.resolution?.c
             <small v-if="item.pendingAssigneeId" class="pending-owner">{{item.assignmentKind==='HANDOVER'?'交接待接收':'派单待接收'}}：{{item.pendingAssigneeName}}</small></td>
           <td><template v-if="item.waiting">{{waitingReasons[item.waiting.reason]}}<small v-if="item.waiting.dueAt" class="pending-owner" :class="{'danger-text':item.waiting.followUpOverdue}">{{formatDate(item.waiting.dueAt)}}{{item.waiting.followUpOverdue?' · 已到期':''}}</small></template><template v-else>—</template></td>
           <td :class="{'danger-text':item.firstResponse?.overdue}">{{item.firstResponse ? `${item.firstResponse.responded?'已响':'待响'} · ${minutes(item.firstResponse.minutes)} / ${item.firstResponse.target}` : '—'}}</td>
-          <td :class="{'danger-text':item.resolution?.overdue}">{{item.resolution ? `${completion(item,report.serviceType)} · ${minutes(item.resolution.minutes)} / ${item.resolution.target}` : '—'}}</td>
+          <td :class="{'danger-text':item.resolution?.overdue}">{{item.resolution ? `${completion(item,report.serviceType)} · ${minutes(item.resolution.minutes)} / ${item.cycles.at(-1)?.resolutionBaselineOnly?'仅统计':item.resolution.target}` : '—'}}
+            <template v-for="cycle in item.cycles" :key="cycle.cycle"><details v-if="cycle.pauseHistory?.length"><summary>第 {{cycle.cycle}} 轮暂停记录</summary><div v-for="pause in cycle.pauseHistory" :key="pause.from">{{formatDate(pause.from)}} 至 {{pause.to?formatDate(pause.to):'当前'}}</div></details></template>
+          </td>
           <td>{{item.acceptedHandoverCount}}</td><td>{{item.reopenCount}}</td><td>{{item.rating ?? '—'}}</td></tr></tbody></table>
         <div v-if="!report.items.length" class="empty-state"><BarChart3 :size="28"/><p>当前筛选条件下暂无{{report.serviceType === 'REQ' ? '服务请求' : '故障工单'}}</p></div>
       </div>

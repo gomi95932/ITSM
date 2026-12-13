@@ -1,8 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
+import {assignmentDeadline,isServiceTime,DEFAULT_CALENDAR,type ServiceCalendar} from '@itsm/contracts';
 import {ensureTriage,completeTriage} from './triage.js';
 
-type Snapshot={serviceCode:string;policyVersion:number;primaryMinutes:number;backupMinutes:number;positionId:string|null;groupId:string;backupPositionIds?:string[];backupEmployeeIds?:string[]};
+type Snapshot={serviceCode:string;policyVersion:number;primaryMinutes:number;backupMinutes:number;positionId:string|null;groupId:string;backupPositionIds?:string[];backupEmployeeIds?:string[];calendar?:ServiceCalendar;calendarVersion?:number};
 type Run={id:string;state:string;snapshot:Snapshot};
 const terminal=(status:string)=>['CLOSED','CANCELLED','REJECTED','PENDING_CONFIRMATION'].includes(status);
 
@@ -32,9 +33,11 @@ export async function initializeAutomaticDispatch(client:PoolClient,ticketId:str
   const policy=(await client.query(`SELECT * FROM automatic_dispatch_policies WHERE service_code=$1
     ORDER BY version DESC LIMIT 1`,[row.service_code])).rows[0];
   if(!policy?.enabled){await ensureTriage(client,ticketId,'AUTOMATIC_POLICY_DISABLED');return;}
+  const calendarRow=(await client.query('SELECT version,config FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0];
   const snapshot:Snapshot={serviceCode:row.service_code,policyVersion:policy.version,primaryMinutes:policy.primary_minutes,
     backupMinutes:policy.backup_minutes,positionId:row.service_routing_snapshot?.primaryPositionId??null,groupId:row.owner_group_id,
-    backupPositionIds:policy.backup_position_ids,backupEmployeeIds:policy.backup_employee_ids};
+    backupPositionIds:policy.backup_position_ids,backupEmployeeIds:policy.backup_employee_ids,
+    calendar:calendarRow?.config??DEFAULT_CALENDAR,calendarVersion:calendarRow?.version??1};
   await client.query(`INSERT INTO automatic_dispatch_runs(ticket_id,snapshot,state) VALUES($1,$2,'WAITING')
     ON CONFLICT(ticket_id) DO NOTHING`,[ticketId,JSON.stringify(snapshot)]);
   await advanceAutomaticDispatch(client,ticketId);
@@ -48,6 +51,7 @@ export async function automaticDispatchAction(client:PoolClient,ticketId:string,
   if(action==='DECLINE_OFFER'&&run.state==='OFFERED'){
     await client.query(`UPDATE automatic_dispatch_attempts SET state='DECLINED',finished_at=clock_timestamp()
       WHERE run_id=$1 AND state='PENDING'`,[run.id]);
+    await client.query("UPDATE automatic_dispatch_runs SET state='WAITING' WHERE id=$1",[run.id]);
     await advanceAutomaticDispatch(client,ticketId);
   }else if(['ACCEPT','ACCEPT_OFFER','FORCE_TAKEOVER'].includes(action)){
     await finish(client,run,'ACCEPTED',action==='ACCEPT_OFFER'?'ACCEPTED':'CANCELLED');
@@ -74,11 +78,29 @@ export async function advanceAutomaticDispatch(client:PoolClient,ticketId:string
   }
   if(row.status==='WAITING_APPROVAL')return true;
   if(!['QUEUED','IN_PROGRESS'].includes(row.status)){await finish(client,run,'MANUAL','CANCELLED');return false;}
+  const clock=(await client.query('SELECT clock_timestamp() AS clock')).rows[0].clock as Date;
+  if(!run.snapshot.calendar){
+    const current=(await client.query('SELECT version,config FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0];
+    const calendar=(current?.config??DEFAULT_CALENDAR) as ServiceCalendar;
+    if(row.pending_assignee_id){
+      const attempt=(await client.query(`SELECT * FROM automatic_dispatch_attempts WHERE run_id=$1 AND state='PENDING'`,[run.id])).rows[0];
+      if(attempt&&row.assignment_kind==='OFFER'&&attempt.employee_id===row.pending_assignee_id){
+        const minutes=attempt.duty==='PRIMARY'?run.snapshot.primaryMinutes:run.snapshot.backupMinutes;
+        const due=assignmentDeadline(attempt.offered_at,minutes,calendar);
+        await client.query('UPDATE automatic_dispatch_attempts SET due_at=$2 WHERE id=$1',[attempt.id,due]);
+        row=(await client.query('UPDATE tickets SET assignment_due_at=$2 WHERE id=$1 RETURNING *',[ticketId,due])).rows[0];
+      }
+    }
+    run.snapshot={...run.snapshot,calendar,calendarVersion:current?.version??1};
+    await client.query('UPDATE automatic_dispatch_runs SET snapshot=$2 WHERE id=$1',[run.id,JSON.stringify(run.snapshot)]);
+  }
   if(row.service_code!==run.snapshot.serviceCode||row.owner_group_id!==run.snapshot.groupId
     ||(row.service_routing_snapshot?.primaryPositionId??null)!==run.snapshot.positionId){
     await finish(client,run,'MANUAL','CANCELLED');return false;
   }
   const pending=(await client.query(`SELECT * FROM automatic_dispatch_attempts WHERE run_id=$1 AND state='PENDING'`,[run.id])).rows[0];
+  const calendar=run.snapshot.calendar??DEFAULT_CALENDAR;
+  const open=isServiceTime(clock,calendar);
   if(row.pending_assignee_id){
     if(!pending||row.assignment_kind!=='OFFER'||row.pending_assignee_id!==pending.employee_id){
       await finish(client,run,'MANUAL','CANCELLED');return false;
@@ -97,7 +119,7 @@ export async function advanceAutomaticDispatch(client:PoolClient,ticketId:string
           AND p."groupId"=$3 AND a."validFrom"<=clock_timestamp() AND (a."validTo" IS NULL OR a."validTo">clock_timestamp())) AS valid,
       $6::timestamptz<=clock_timestamp() AS expired`,[JSON.stringify(row.service_routing_snapshot),pending.employee_id,
         row.owner_group_id,pending.position_id??run.snapshot.positionId,pending.duty,row.assignment_due_at,run.snapshot.positionId])).rows[0];
-    if(validity.valid&&!validity.expired)return true;
+    if(!open||(validity.valid&&!validity.expired))return true;
     const previous=row,state=validity.valid?'EXPIRED':'INVALIDATED';
     row=(await client.query(`UPDATE tickets SET pending_assignee_id=NULL,pending_group_id=NULL,assignment_kind=NULL,
       assignment_state=$2,assignment_due_at=NULL,assignment_offered_at=NULL,assignment_policy_version_id=NULL,
@@ -130,6 +152,10 @@ export async function advanceAutomaticDispatch(client:PoolClient,ticketId:string
     ORDER BY tier,CASE WHEN tier>0 THEN array_position($6::text[],employee_id) END,backup_order,CASE appointment_duty WHEN 'PRIMARY' THEN 0 ELSE 1 END,
       "validFrom",id,employee_id LIMIT 1`,
     [run.snapshot.positionId,row.owner_group_id,JSON.stringify(row.service_routing_snapshot),run.id,run.snapshot.backupPositionIds??[],run.snapshot.backupEmployeeIds??[]])).rows[0];
+  if(!open && candidate?.duty!=='PRIMARY'){
+    await client.query("UPDATE automatic_dispatch_runs SET state='WAITING' WHERE id=$1",[run.id]);
+    return true;
+  }
   if(!candidate){
     await finish(client,run,'ESCALATED','CANCELLED');
     const previous=row;
@@ -143,9 +169,10 @@ export async function advanceAutomaticDispatch(client:PoolClient,ticketId:string
     return true;
   }
   const minutes=candidate.duty==='PRIMARY'?run.snapshot.primaryMinutes:run.snapshot.backupMinutes,previous=row;
+  const offeredAt=clock,dueAt=assignmentDeadline(offeredAt,minutes,calendar);
   row=(await client.query(`UPDATE tickets SET pending_group_id=owner_group_id,pending_assignee_id=$2,assignment_kind='OFFER',
-    assignment_state='PENDING',assignment_offered_at=clock_timestamp(),assignment_due_at=clock_timestamp()+$3*interval '1 minute',
-    assignment_policy_version_id=NULL,version=version+1,updated_at=clock_timestamp() WHERE id=$1 RETURNING *`,[ticketId,candidate.employee_id,minutes])).rows[0];
+    assignment_state='PENDING',assignment_offered_at=$3,assignment_due_at=$4,
+    assignment_policy_version_id=NULL,version=version+1,updated_at=clock_timestamp() WHERE id=$1 RETURNING *`,[ticketId,candidate.employee_id,offeredAt,dueAt])).rows[0];
   await client.query(`INSERT INTO automatic_dispatch_attempts(run_id,employee_id,duty,state,offered_at,due_at,position_id)
     SELECT $1,$2,$3,'PENDING',assignment_offered_at,assignment_due_at,$5 FROM tickets WHERE id=$4`,
     [run.id,candidate.employee_id,candidate.duty,ticketId,candidate.position_id]);

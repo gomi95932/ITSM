@@ -49,6 +49,8 @@ try{
   const migration=spawnSync(process.execPath,['scripts/migrate.mjs'],{env:{...process.env,DB_NAME:name},encoding:'utf8'});
   assert.equal(migration.status,0,migration.stderr||migration.stdout);
   pool=new pg.Pool({...connection,database:name,max:20});
+  const open={timeZone:'Asia/Shanghai',holidays:[],workdays:[],weeklySchedule:Array.from({length:7},(_,weekday)=>({weekday,periods:[{startMinute:0,endMinute:1440}]}))};
+  await pool.query('INSERT INTO sla_calendars(version,config) VALUES(2,$1)',[open]);
   pool.on('connect',client=>connectionClosures.push(new Promise(resolve=>client.once('end',resolve))));
   db={pool,transaction:async fn=>{const c=await pool.connect();try{await c.query('BEGIN');const v=await fn(c);await c.query('COMMIT');return v;}
     catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}};
@@ -126,9 +128,10 @@ try{
     await assert.rejects(tickets.get(coordinator,t.id));
     await maintainAutomaticDispatch(pool);await maintainTriage(pool);
     assert.equal((await get(t.id)).pending_assignee_id,'agent-1');
-    await action(t.id,'agent-1','ACCEPT_OFFER',{comment:'Engineer accepted'});
+    await action(t.id,'agent-1','ACCEPT_OFFER',{comment:'已接单'});
     assert.deepEqual(await sla(t.id),clock);
     await action(t.id,'agent-1','RESOLVE',{comment:'Synthetic fault resolved',resolutionCategory:'FIX',evidence:'Synthetic check passed'});
+    assert.ok((await sla(t.id))[0].value.responded_at);
     await action(t.id,'employee-1','CONFIRM',{comment:'Requester confirmed'});
     assert.equal((await get(t.id)).status,'CLOSED');
     await maintainTriage(pool);assert.equal((await triage(t.id)).stage,'COMPLETED');
@@ -144,6 +147,13 @@ try{
     assert.equal(returned.stage,'PRIMARY');assert.ok(returned.generation>first.generation);
     assert.equal((await tickets.get(coordinator,t.id)).canAssignOffer,true);
     assert.deepEqual(await sla(t.id),clock);await cancel(t.id);
+  });
+  await check('A coordinator past due on a holiday remains primary',async()=>{
+    const t=await create();
+    const today=(await pool.query(`SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS today`)).rows[0].today;
+    await pool.query('UPDATE ticket_triage_responsibilities SET calendar_snapshot=$2 WHERE ticket_id=$1',[t.id,{...open,holidays:[today]}]);
+    await expireTriage(t.id);await maintainTriage(pool);
+    assert.equal((await triage(t.id)).stage,'PRIMARY');await cancel(t.id);
   });
   await check('Coordinator timeout transfers to backup then escalates once; old notifications are discarded',async()=>{
     const t=await create(),first=await event(t.id,'TRIAGE_ASSIGNED');

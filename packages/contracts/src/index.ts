@@ -7,7 +7,7 @@ export * from './service-structure.js';
 export * from './service-structure-template.js';
 export * from './waiting.js';
 export * from './overview.js';
-export { DEFAULT_CALENDAR, SLA_TARGETS, serviceMinutes, validServiceCalendar, type ServiceCalendar } from './sla.js';
+export {DEFAULT_CALENDAR,SLA_TARGETS,serviceMinutes,validServiceCalendar,weeklySchedule,minuteLabel,serviceHoursLabel,isServiceTime,type ServiceCalendar,type ScheduleDay} from './sla.js';
 export { assignmentDeadline } from './assignment.js';
 export type {SupportChangeKind,SupportChangeInput,SupportChangeDecision,SupportGroupView,SupportChangeView,SupportMemberView,SupportStructureView,SupportMembersView,SupportPeopleView,SupportAuditView,SupportDependencyKind,SupportDependenciesView} from './support.js';
 export type {MemberPrivilege,MemberPrivilegeState,MemberPrivilegesView,MemberPrivilegesInput,MemberPrivilegesReceipt} from './support.js';
@@ -163,6 +163,7 @@ export interface TicketView extends TicketReceipt {
   priorityAlert?: { reviewersAvailable: boolean; overdue: boolean; notificationMode: string; deliveries: Record<string, number> };
   events?: { action: string; actorId?:string; actorName?:string; targetName?:string; fromStatus: string | null; toStatus: string; detail: Record<string, string>; createdAt: string }[];
   sla?: { cycle: number; priority: Priority; responseTarget: number; resolutionTarget: number; responseMinutes: number; resolutionMinutes: number; responded: boolean; completed: boolean; paused: boolean; pauseReason?:'USER'|'APPROVAL'|null; breached: boolean;
+    serviceHours?:string; calendarVersion?:number; resolutionBaselineOnly?:boolean;
     template?: {id:string;name:string;configVersion:number}|null;
     obligations?: {id:string;priority:string;responseTarget:number;resolutionTarget:number;responseMinutes:number;resolutionMinutes:number;breached:boolean}[] }[];
   requestProgress?: {

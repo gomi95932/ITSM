@@ -43,6 +43,8 @@ onMounted(async()=>{
   try {attachmentConfig.value=await api<typeof attachmentConfig.value>('/attachment-config');}
   catch {attachmentConfig.value={configured:false,maxBytes:0};}
 });
+const serviceHours=ref('');
+onMounted(async()=>{try{serviceHours.value=(await api<{hours:string}>('/service-hours')).hours;}catch{serviceHours.value='';}});
 onMounted(async()=>{try{assistConfig.value=await api<IntakeAssistConfig>('/intake/assist-config');}catch{assistConfig.value=undefined;}});
 function addFiles(files:File[]) {
   const config=attachmentConfig.value;
@@ -327,6 +329,7 @@ async function submit() {
     <div class="page-title"><div><p class="eyebrow">IT 服务台</p><h1>{{isRequest?'提交服务申请':'提交报障'}}</h1></div><button v-if="!review" class="icon-button" title="语音输入" aria-label="语音输入" :disabled="busy" @click="openVoice"><Mic :size="20"/></button></div>
     <p v-if="review&&delegationId" class="muted">申请人：{{delegations.find(item=>item.id===delegationId)?.requesterName}}（授权代报）</p>
     <p v-if="draftNotice&&!review" role="status" class="muted">{{draftNotice}}</p>
+    <p class="muted">IT 服务时间（北京时间）：{{serviceHours||'以服务日历为准'}}。节假日及调休以服务日历为准。非工作时间可正常提单，从下一个服务时段开始计时。</p>
     <form v-if="!review" class="request-form" @submit.prevent="check">
       <div>
         <label>{{!category?'您遇到了什么 IT 问题？':isRequest?'申请说明':'详细情况'}} <span v-if="category||!attachmentConfig?.configured" class="required">*</span><textarea v-model="description" :required="!!category" maxlength="10000" rows="5" :aria-describedby="attachmentConfig?.configured?'form-attachment-hint':undefined" :placeholder="isRequest?'说明申请用途及所需范围':!category&&attachmentConfig?.configured?'例如：电脑开机后一直蓝屏，也可直接粘贴报错截图':'例如：今天早上电脑开机后一直蓝屏'" @input="resetMatch" @paste="pasteScreenshot"/></label>

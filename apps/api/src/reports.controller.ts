@@ -180,8 +180,10 @@ export class ReportsController {
           const obligations=prioritySlaMeasurements(cycle,cycle.clock);
           const {responseMinutes,resolutionMinutes}=obligations[0];
           return { cycle: cycle.cycle, obligations, responseMinutes, resolutionMinutes, responded: !!cycle.responded_at,
+            pauseHistory:[...(cycle.pause_history??[]),...(cycle.paused_at?[{from:cycle.paused_at.toISOString(),to:cycle.completed_at?.toISOString()??null}]:[])],
             completed: !!cycle.completed_at, responseTarget: cycle.response_target, resolutionTarget: cycle.resolution_target,
-            responseOverdue: obligations.some(o=>o.responseMinutes>o.responseTarget), resolutionOverdue: obligations.some(o=>o.resolutionMinutes>o.resolutionTarget),
+            responseOverdue: obligations.some(o=>o.responseMinutes>o.responseTarget), resolutionOverdue: obligations.some(o=>o.resolutionOverdue),
+            resolutionBaselineOnly:obligations[0].resolutionBaselineOnly,
             calendarApproved: cycle.calendar_snapshot.approved === true };
         });
         const first = measured[0], latest = measured.at(-1);

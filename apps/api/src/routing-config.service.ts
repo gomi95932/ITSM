@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { PoolClient, QueryResult } from 'pg';
-import { type ServiceCalendar,validEmployeeId } from '@itsm/contracts';
+import { type ServiceCalendar,validEmployeeId,validServiceCalendar } from '@itsm/contracts';
 import { Database } from './database.service.js';
 import type { Identity } from './auth.service.js';
 import { IntakePolicyService } from './intake-policy.service.js';
@@ -18,17 +18,10 @@ const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&
 const only=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).every(key=>keys.includes(key));
 const name=(v:unknown):v is string=>typeof v==='string'&&v.length<=100&&/^[a-zA-Z0-9_-]+$/.test(v);
 const reason=(v:unknown):v is string=>typeof v==='string'&&!!v.trim()&&v.length<=500;
-const day=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)
-  && Number.isFinite(Date.parse(`${v}T00:00:00Z`))&&new Date(`${v}T00:00:00Z`).toISOString().slice(0,10)===v;
 const timestamp=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(v)
   && Number.isFinite(Date.parse(v));
 function calendar(value:unknown):value is ServiceCalendar {
-  if(!object(value)||!only(value,['timeZone','startHour','endHour','holidays','workdays'])
-    || value.timeZone!=='Asia/Shanghai'||!Number.isInteger(value.startHour)||!Number.isInteger(value.endHour)
-    || (value.startHour as number)<0||(value.endHour as number)>24||(value.startHour as number)>=(value.endHour as number))return false;
-  const dates=(v:unknown)=>Array.isArray(v)&&v.length<=366&&v.every(day)&&new Set(v).size===v.length;
-  return dates(value.holidays)&&dates(value.workdays)
-    && !(value.holidays as string[]).some(d=>(value.workdays as string[]).includes(d));
+  return validServiceCalendar(value);
 }
 function validateProposal(body:unknown) {
   if(!object(body)||!only(body,['id','kind','groupId','priority','config','expectedPolicyId','expectedRoutingVersion','reason','contentClass'])
@@ -41,7 +34,7 @@ function validateProposal(body:unknown) {
       ||typeof body.config.enabled!=='boolean')throw new BadRequestException({code:'INVALID_ROUTING_CONFIG'});
     if(body.config.enabled){
       if(!Number.isInteger(body.config.receiveMinutes)||(body.config.receiveMinutes as number)<1||(body.config.receiveMinutes as number)>10080
-        ||!calendar(body.config.calendar)||!timestamp(body.config.validFrom)||!timestamp(body.config.validTo))
+        ||(body.config.calendar!==undefined&&!calendar(body.config.calendar))||!timestamp(body.config.validFrom)||!timestamp(body.config.validTo))
         throw new BadRequestException({code:'INVALID_ROUTING_CONFIG'});
     }else if(Object.keys(body.config).length!==1)throw new BadRequestException({code:'INVALID_ROUTING_CONFIG'});
   }else if(body.kind==='FALLBACK'){
@@ -379,7 +372,7 @@ export class RoutingConfigService {
           if(config.enabled)await client.query(`INSERT INTO assignment_policy_versions
             (group_id,priority,receive_minutes,calendar_snapshot,valid_from,valid_to,proposed_by,approved_by,approved_at,active,management_mode)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),true,$9)`,[proposal.groupId,proposal.priority,config.receiveMinutes,
-            JSON.stringify(config.calendar),config.validFrom,config.validTo,proposal.proposedBy,actor.id,proposal.managementMode]);
+            JSON.stringify((await client.query('SELECT config FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0].config),config.validFrom,config.validTo,proposal.proposedBy,actor.id,proposal.managementMode]);
         }
       }
       const updated=await client.query<Proposal>(`UPDATE routing_config_proposals SET status=$2,reviewed_by=$3,review_reason=$4,

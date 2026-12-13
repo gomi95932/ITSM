@@ -1,11 +1,11 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { type PoolClient } from 'pg';
-import { assignmentDeadline, serviceMinutes, P1_REVIEW_REMINDER_MINUTES, TICKET_ACTIONS, WORK_QUEUES, type ClassificationInput, type CreateTicketInput, type PriorityReviewInput, type PriorityReviewState, type ServiceCalendar, type TicketActionInput, type TicketFeedback, type TicketReceipt, type TicketStatus, type WorkQueue, type WorkQueueCounts } from '@itsm/contracts';
+import { assignmentDeadline, serviceMinutes, isServiceTime, DEFAULT_CALENDAR, P1_REVIEW_REMINDER_MINUTES, TICKET_ACTIONS, WORK_QUEUES, type ClassificationInput, type CreateTicketInput, type PriorityReviewInput, type PriorityReviewState, type ServiceCalendar, type TicketActionInput, type TicketFeedback, type TicketReceipt, type TicketStatus, type WorkQueue, type WorkQueueCounts } from '@itsm/contracts';
 import { transition } from './ticket-state.js';
 import { Database } from './database.service.js';
 import { AuthService, type AuthHeaders, type Identity } from './auth.service.js';
-import { SlaService } from './sla.service.js';
+import { isSubstantiveReply, SlaService } from './sla.service.js';
 import type { IntakeRecommendation, OperationsConfig } from '@itsm/contracts';
 import { IntakePolicyService } from './intake-policy.service.js';
 import { ownershipDenial } from './ticket-ownership.js';
@@ -233,10 +233,12 @@ export class TicketsService {
     if (!policy.rowCount) {
       if (!required) return null;
       const clock=(await client.query<{clock:Date}>('SELECT clock_timestamp() AS clock')).rows[0].clock;
-      return {id:null,offeredAt:clock,deadline:new Date(clock.getTime()+60*60000)};
+      const currentCalendar=(await client.query('SELECT config FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0]?.config??DEFAULT_CALENDAR;
+      return {id:null,offeredAt:clock,deadline:assignmentDeadline(clock,60,currentCalendar)};
     }
     const {id,receive_minutes,calendar_snapshot,clock}=policy.rows[0];
-    let deadline=assignmentDeadline(clock,receive_minutes,calendar_snapshot,ticket.priority==='P1');
+    const currentCalendar=(await client.query('SELECT config FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0]?.config??calendar_snapshot;
+    let deadline=assignmentDeadline(clock,receive_minutes,currentCalendar);
     const cycle=await client.query<SlaClock>(
       'SELECT * FROM sla_cycles WHERE ticket_id=$1 ORDER BY cycle DESC LIMIT 1', [ticket.id]);
     if (cycle.rowCount) {
@@ -244,14 +246,14 @@ export class TicketsService {
       for(const measurement of prioritySlaMeasurements(s,clock)) {
         const budgets:number[]=[];
         if(!s.responded_at)budgets.push(measurement.responseTarget-measurement.responseMinutes);
-        if(!s.completed_at)budgets.push(measurement.resolutionTarget-measurement.resolutionMinutes);
+        if(!s.completed_at&&!s.paused_at&&!measurement.resolutionBaselineOnly)budgets.push(measurement.resolutionTarget-measurement.resolutionMinutes);
         if(!budgets.length)continue;
         const remaining=Math.min(...budgets);
         if (remaining<=0) {
           // An overdue SLA still needs a responsible engineer; its original clock continues.
           return {id,deadline,offeredAt:clock};
         }
-        const slaDeadline=assignmentDeadline(clock,remaining,s.calendar_snapshot,measurement.priority==='P1');
+        const slaDeadline=assignmentDeadline(clock,remaining,currentCalendar);
         if (slaDeadline<deadline) deadline=slaDeadline;
       }
     }
@@ -935,9 +937,13 @@ export class TicketsService {
       if (['ACCEPT_HANDOVER','DECLINE_HANDOVER','ACCEPT_OFFER','DECLINE_OFFER'].includes(body.action)) {
         const target = await client.query('SELECT 1 FROM group_memberships WHERE employee_id=$1 AND group_id=$2 FOR SHARE', [actor.id, pendingGroup]);
         if (!target.rowCount) throw new ConflictException({ code: 'HANDOVER_TARGET_REQUIRED' });
-        if (assignmentDueAt && (await client.query<{expired:boolean}>(
-          'SELECT $1::timestamptz<=clock_timestamp() AS expired',[assignmentDueAt])).rows[0].expired)
-          throw new ConflictException({code:'HANDOVER_EXPIRED'});
+        const clock=(await client.query<{clock:Date}>('SELECT clock_timestamp() AS clock')).rows[0].clock;
+        if(assignmentDueAt&&clock>=new Date(assignmentDueAt)){
+          const run=(await client.query<{snapshot:{calendar?:ServiceCalendar}}>(`SELECT snapshot FROM automatic_dispatch_runs
+            WHERE ticket_id=$1 AND state IN ('WAITING','OFFERED')`,[id])).rows[0];
+          const calendar=run?.snapshot.calendar??(await client.query('SELECT config FROM sla_calendars ORDER BY version DESC LIMIT 1')).rows[0]?.config??DEFAULT_CALENDAR;
+          if(isServiceTime(clock,calendar))throw new ConflictException({code:'HANDOVER_EXPIRED'});
+        }
         if (['ACCEPT_HANDOVER','ACCEPT_OFFER'].includes(body.action)) {
           if(body.action==='ACCEPT_HANDOVER'&&ticket.pending_classification){
             classification=ticket.pending_classification;
@@ -985,6 +991,9 @@ export class TicketsService {
           correctedService?JSON.stringify({code:correctedService.code,name:correctedService.name,formVersion:correctedService.form_version,fields:correctedService.field_schema}):null,
           correctedService?JSON.stringify(correctedService.routingSnapshot):null,correctedService?JSON.stringify(correctedService.navigationSnapshot):null,
           pendingClassification?JSON.stringify(pendingClassification):null]);
+      if(actor.id!==ticket.requester_id&&['ACCEPT','ACCEPT_OFFER','ACCEPT_HANDOVER','REQUEST_INFO','RESUME_VENDOR','RESOLVE'].includes(body.action)
+        &&isSubstantiveReply(body.comment))
+        await client.query('UPDATE sla_cycles SET responded_at=now() WHERE ticket_id=$1 AND cycle=(SELECT max(cycle) FROM sla_cycles WHERE ticket_id=$1) AND responded_at IS NULL AND completed_at IS NULL',[id]);
       await this.sla.action(client,id,body.action,ticket.priority);
       await this.record(client, updated.rows[0], actor.id, body.action, before,
         { comment: body.comment, reason: body.reason, dueAt: body.dueAt, continuationId,

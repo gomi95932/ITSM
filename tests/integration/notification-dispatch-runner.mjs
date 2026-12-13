@@ -150,7 +150,7 @@ try {
   assert.deepEqual(operations(),['asyncsend_v2','asyncsend_v2','getsendresult','getsendresult']);
   assert.equal(calls[2].body.task_id,taskId);
   assert.equal((await row(retry)).state,'DELIVERED');
-  assert.ok((await row(retry)).responded_at);
+  assert.equal((await row(retry)).responded_at,null,'delivery alone cannot establish a substantive engineer response');
 
   const moved = await delivery();
   calls = [];

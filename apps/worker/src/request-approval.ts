@@ -96,7 +96,7 @@ async function projectApproval(client:PoolClient,row:Approval,state:State) {
     ORDER BY cycle DESC LIMIT 1 FOR UPDATE`,[ticket.id])).rows[0];
   if(cycle&&!cycle.completed_at){
     if(cycle.paused_at&&cycle.pause_reason==='APPROVAL'){
-      const minutes=serviceMinutes(cycle.paused_at,cycle.clock,cycle.calendar_snapshot,cycle.priority==='P1');
+      const minutes=serviceMinutes(cycle.paused_at,cycle.clock,cycle.calendar_snapshot);
       await client.query(`UPDATE sla_cycles SET paused_at=NULL,pause_reason=NULL,paused_minutes=paused_minutes+$3
         WHERE ticket_id=$1 AND cycle=$2`,[ticket.id,cycle.cycle,minutes]);
     }
